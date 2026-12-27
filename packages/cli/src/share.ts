@@ -29,6 +29,7 @@ Options:
       --attributed              Attach to your public /u/<handle> profile (requires login)
       --hide-cost               Omit USD spend fields from the upload
       --leaderboard             Opt into community leaderboards & badges (attributed mode)
+      --org <slug>              Upload strictly to a private GitHub Organization workspace
       --dry-run                 Preview the exact JSON payload without sending
       --server <url>            Override Mi Skills API server URL
   -h, --help                    Show this help`
@@ -76,6 +77,7 @@ export async function runShare(
       attributed: { type: "boolean", default: false },
       "hide-cost": { type: "boolean" },
       leaderboard: { type: "boolean" },
+      org: { type: "string" },
       "dry-run": { type: "boolean", default: false },
       server: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
@@ -307,8 +309,13 @@ export async function runShare(
     }
   }
 
+  const orgSlug = values.org?.trim().toLowerCase() || null
+  const ingestUrl = orgSlug
+    ? `${serverBase}/api/v1/orgs/${encodeURIComponent(orgSlug)}/ingest`
+    : `${serverBase}/api/v1/ingest`
+
   try {
-    const res = await fetchImpl(`${serverBase}/api/v1/ingest`, {
+    const res = await fetchImpl(ingestUrl, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -325,9 +332,14 @@ export async function runShare(
     try {
       saveConfig({ ...updatedCfg, lastRollupHash: payload.attestation.payloadHash }, homeDir)
     } catch {}
-    console.log(`Uploaded ${payload.week} rollup (${payload.turns} turns, ${payload.skills.length} skills) to ${server}.`)
-    if (data && typeof data === "object" && "profileUrl" in data && typeof data.profileUrl === "string") {
-      console.log(`Public profile: ${data.profileUrl}`)
+    if (orgSlug) {
+      console.log(`Uploaded ${payload.week} rollup (${payload.turns} turns, ${payload.skills.length} skills) to private org ${orgSlug} on ${server}.`)
+      console.log(`Private workspace: ${serverBase}/org/${orgSlug}`)
+    } else {
+      console.log(`Uploaded ${payload.week} rollup (${payload.turns} turns, ${payload.skills.length} skills) to ${server}.`)
+      if (data && typeof data === "object" && "profileUrl" in data && typeof data.profileUrl === "string") {
+        console.log(`Public profile: ${data.profileUrl}`)
+      }
     }
     return 0
   } catch (error) {

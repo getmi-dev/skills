@@ -152,6 +152,7 @@ async function runCatalogCommand(
       target: { type: "string" },
       sort: { type: "string" },
       drifted: { type: "boolean", default: false },
+      org: { type: "string" },
       server: { type: "string" },
       format: { type: "string", default: "text" },
       help: { type: "boolean", short: "h", default: false },
@@ -167,10 +168,21 @@ async function runCatalogCommand(
   const cfg = loadConfig(opts.homeDir)
   const auth = loadAuth(opts.homeDir)
   const server = (values.server ?? cfg.server).replace(/\/$/, "")
+  const orgSlug = values.org?.trim().toLowerCase() || null
+  const catalogBase = orgSlug
+    ? `${server}/api/v1/orgs/${encodeURIComponent(orgSlug)}/catalog`
+    : `${server}/api/v1/catalog`
+  const catalogHeaders: Record<string, string> = auth.accessToken
+    ? { authorization: `Bearer ${auth.accessToken}` }
+    : {}
 
-  // ── Remote community catalog subcommands ───────────────────────────────────
+  // ── Remote community / private org catalog subcommands ─────────────────────
 
   if (sub === "browse") {
+    if (orgSlug && !auth.accessToken) {
+      console.error(`${cmdLabel} browse --org ${orgSlug}: GitHub login required. Run \`skills login\` first.`)
+      return 1
+    }
     const sp = new URLSearchParams()
     if (values.q) sp.set("q", values.q)
     const effectiveKind = values.kind ?? (agentOnly ? "agent" : ruleOnly ? "rule" : undefined)
@@ -181,7 +193,7 @@ async function runCatalogCommand(
     if (values.drifted) sp.set("drifted", "true")
     const qs = sp.toString()
     try {
-      const res = await fetchFn(`${server}/api/v1/catalog${qs ? `?${qs}` : ""}`)
+      const res = await fetchFn(`${catalogBase}${qs ? `?${qs}` : ""}`, { headers: catalogHeaders })
       if (!res.ok) {
         console.error(`${cmdLabel} browse: server returned ${res.status}`)
         return 1
@@ -191,7 +203,8 @@ async function runCatalogCommand(
         process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
         return 0
       }
-      const heading = agentOnly ? "Community agents" : ruleOnly ? "Community rules" : "Community catalog"
+      const scopePrefix = orgSlug ? `Org ${orgSlug}` : "Community"
+      const heading = agentOnly ? `${scopePrefix} agents` : ruleOnly ? `${scopePrefix} rules` : `${scopePrefix} catalog`
       console.log(`${heading} (${data.items.length} shown, ${data.counts.total} total across ${data.counts.repos} GitHub repos):\n`)
       for (const item of data.items.slice(0, 30)) {
         const repo = item.githubRepo ?? "community"
@@ -255,12 +268,16 @@ async function runCatalogCommand(
       console.error(`${cmdLabel} install: provide a GitHub repo (e.g. \`${cmdLabel} install owner/repo\`).`)
       return 2
     }
+    if (orgSlug && !auth.accessToken) {
+      console.error(`${cmdLabel} install --org ${orgSlug}: GitHub login required. Run \`skills login\` first.`)
+      return 1
+    }
     if (ruleOnly || typeof values.rule === "string") {
       const ruleSlug = typeof values.rule === "string" && values.rule.trim() ? values.rule.trim() : null
       const params = new URLSearchParams({ kind: "rule", repo })
       if (ruleSlug) params.set("q", ruleSlug)
       try {
-        const res = await fetchFn(`${server}/api/v1/catalog?${params.toString()}`)
+        const res = await fetchFn(`${catalogBase}?${params.toString()}`, { headers: catalogHeaders })
         const data = (await res.json()) as { items?: CatalogItem[]; error?: string }
         if (!res.ok) {
           console.error(`${cmdLabel} install: ${data.error || `HTTP ${res.status}`}`)
@@ -312,6 +329,55 @@ async function runCatalogCommand(
         }
         writeFileSync(targetPath, nextContent, "utf8")
         console.log(`${action === "updated" ? "Updated" : action === "created" ? "Created" : "Appended"} rule ${markerKey} in ${targetRel}.`)
+        return 0
+      } catch (error) {
+        console.error(
+          `${cmdLabel} install: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`,
+        )
+        return 1
+      }
+    }
+    if (orgSlug) {
+      // Private org skill/agent install via authenticated org catalog API (never requires public GitHub access)
+      const isAgent = agentOnly || typeof values.agent === "string"
+      const targetSlug =
+        (isAgent ? values.agent : values.skill)?.trim() ||
+        (typeof values.skill === "string" ? values.skill.trim() : null)
+      const params = new URLSearchParams({ kind: isAgent ? "agent" : "skill", repo })
+      if (targetSlug) params.set("q", targetSlug)
+      try {
+        const res = await fetchFn(`${catalogBase}?${params.toString()}`, { headers: catalogHeaders })
+        const data = (await res.json()) as { items?: CatalogItem[]; error?: string }
+        if (!res.ok) {
+          console.error(`${cmdLabel} install: ${data.error || `HTTP ${res.status}`}`)
+          return 1
+        }
+        const candidates = (data.items ?? []).filter(
+          (i) => i.kind === (isAgent ? "agent" : "skill") && (i.githubRepo ?? "").toLowerCase() === repo.toLowerCase(),
+        )
+        const matched = targetSlug
+          ? candidates.find((i) => i.slug.toLowerCase() === targetSlug.toLowerCase()) ?? candidates[0]
+          : candidates[0]
+        if (!matched || !matched.content) {
+          console.error(`${cmdLabel} install: ${isAgent ? "agent" : "skill"} not found in private org ${orgSlug} (${repo}).`)
+          return 1
+        }
+        const scan = scanCatalogContent({ content: matched.content, path: matched.githubPath ?? matched.slug })
+        if (!scan.ok) {
+          console.error(`BLOCKED: secret scanner rejected ${matched.slug} (${scan.findings.length} finding(s)).`)
+          return 1
+        }
+        const safeSlug = matched.slug.replace(/[^a-z0-9_-]/gi, "-")
+        const destRel =
+          typeof values.target === "string" && values.target.trim()
+            ? values.target.trim()
+            : isAgent
+              ? path.join(".claude", "agents", `${safeSlug}.md`)
+              : path.join(".agents", "skills", safeSlug, "SKILL.md")
+        const destPath = path.resolve(cwd, destRel)
+        mkdirSync(path.dirname(destPath), { recursive: true })
+        writeFileSync(destPath, matched.content, "utf8")
+        console.log(`Installed ${matched.kind} ${repo}#${matched.slug} from org ${orgSlug} to ${destRel}.`)
         return 0
       } catch (error) {
         console.error(

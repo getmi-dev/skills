@@ -283,6 +283,8 @@ export interface CatalogItem {
   readonly name: string
   readonly kind: CatalogItemKind
   readonly visibility: CatalogVisibility
+  readonly orgId?: string | null
+  readonly licenseSpdx?: string | null
   readonly sourceType: CatalogSourceType
   readonly gitProvider: GitProvider
   readonly namespace: string
@@ -1009,3 +1011,79 @@ export interface ExternalIngestRequest {
   readonly tools?: ReadonlyArray<ExternalIngestToolBucket>
   readonly skills?: ReadonlyArray<ExternalIngestSkillSignal>
 }
+
+// ── Private GitHub Organizations & Unified Sync Queue Types ──────────────────
+
+export type OrgRole = "owner" | "member"
+export type OrgSyncStatus = "idle" | "queued" | "syncing" | "ready" | "error"
+export type OrgCatalogSourceFilter = "all" | "org_repo" | "observed"
+
+export interface OrganizationSummary {
+  readonly id: string
+  readonly slug: string
+  readonly githubOrgId: string
+  readonly githubLogin: string
+  readonly displayName: string
+  readonly avatarUrl: string | null
+  readonly installationId: number | null
+  readonly installationStatus: "active" | "suspended" | "removed"
+  readonly syncStatus: OrgSyncStatus
+  readonly syncError: string | null
+  readonly repoCount: number
+  readonly itemCount: number
+  readonly memberCount: number
+  readonly role: OrgRole
+  readonly lastSyncedAt: string | null
+  readonly createdAt: string
+}
+
+export interface OrganizationRepoSummary {
+  readonly id: string
+  readonly fullName: string
+  readonly defaultBranch: string
+  readonly isPrivate: boolean
+  readonly itemCount: number
+  readonly syncStatus: "pending" | "queued" | "syncing" | "ready" | "error"
+  readonly syncError: string | null
+  readonly lastPushedAt: string | null
+  readonly lastSyncedAt: string | null
+}
+
+export interface OrganizationMemberSummary {
+  readonly userId: string
+  readonly handle: string
+  readonly displayName: string
+  readonly avatarUrl: string | null
+  readonly role: OrgRole
+  readonly verifiedAt: string
+}
+
+export interface OrganizationDetail extends OrganizationSummary {
+  readonly repos: ReadonlyArray<OrganizationRepoSummary>
+  readonly members: ReadonlyArray<OrganizationMemberSummary>
+}
+
+export type SyncQueueMessage =
+  | {
+      readonly type: "org_sync_installation"
+      readonly orgId: string
+      readonly installationId: number
+    }
+  | {
+      readonly type: "org_sync_repo"
+      readonly orgId: string
+      readonly installationId: number
+      readonly repoFullName: string
+      readonly defaultBranch?: string
+    }
+  | {
+      readonly type: "public_crawl_discovery"
+      readonly maxRepos?: number
+      readonly minStars?: number
+    }
+  | {
+      readonly type: "public_crawl_repo"
+      readonly repo: string
+      readonly discoveredVia: DiscoveredVia
+      readonly minStars?: number
+    }
