@@ -1,0 +1,201 @@
+import { describe, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { buildUploadPayload, discoverLocalSkills, type Stats } from "@mi-share/core"
+import { runAgents, runCli, runRules, runSkills } from "../src/index"
+
+function createFixtureWorkspace() {
+  const root = mkdtempSync(path.join(os.tmpdir(), "mi-skills-agents-rules-"))
+  const home = path.join(root, "home")
+  const project = path.join(root, "project")
+  mkdirSync(path.join(project, ".git"), { recursive: true })
+  writeFileSync(
+    path.join(project, ".git", "config"),
+    `[remote "origin"]\n\turl = https://github.com/acme/dev-kit.git\n`,
+  )
+
+  // Local skill
+  mkdirSync(path.join(project, ".agents", "skills", "pytest-helper"), { recursive: true })
+  writeFileSync(
+    path.join(project, ".agents", "skills", "pytest-helper", "SKILL.md"),
+    "---\nname: pytest-helper\ndescription: Fast Python pytest fixtures and parametrize patterns.\ntags: [python, pytest]\n---\nUse pytest fixtures.\n",
+  )
+
+  // Two overlapping custom agents across different harness folders
+  mkdirSync(path.join(project, ".claude", "agents"), { recursive: true })
+  writeFileSync(
+    path.join(project, ".claude", "agents", "code-reviewer.md"),
+    "---\nname: code-reviewer\ndescription: Focused security and regression code reviewer checking SQL migrations and tests.\ntags: [review, security]\n---\nInspect the git diff for regressions, SQL migrations, security bugs, and missing tests.\n",
+  )
+  mkdirSync(path.join(home, ".config", "opencode", "agents"), { recursive: true })
+  writeFileSync(
+    path.join(home, ".config", "opencode", "agents", "diff-reviewer.md"),
+    "---\nname: diff-reviewer\ndescription: Security and regression code reviewer checking SQL migrations and tests.\ntags: [review, security]\n---\nInspect the git diff for regressions, SQL migrations, security bugs, and missing tests.\n",
+  )
+
+  // Two overlapping rules across project + harness rule directories
+  writeFileSync(
+    path.join(project, "AGENTS.md"),
+    "# Project Rules\nKeep commits small, run bun test before finishing, avoid speculative abstractions and dead code.\n",
+  )
+  mkdirSync(path.join(project, ".cursor", "rules"), { recursive: true })
+  writeFileSync(
+    path.join(project, ".cursor", "rules", "coding-style.mdc"),
+    "---\nname: coding-style\ndescription: Keep commits small and run bun test before finishing.\ntags: [rules, testing]\n---\nKeep commits small, run bun test before finishing, avoid speculative abstractions and dead code.\n",
+  )
+
+  return { root, home, project }
+}
+
+describe("skills CLI: first-class agents & rules discovery, attribution, and commands", () => {
+  test("discovers cross-harness skills, agents, and rules with overlaps and emits kind='agent' telemetry", () => {
+    const { root, home, project } = createFixtureWorkspace()
+    try {
+      const inv = discoverLocalSkills({ directory: project, homeDir: home })
+      expect(inv.skills.map((s) => s.slug)).toContain("pytest-helper")
+      expect(inv.agents.map((a) => a.slug)).toEqual(expect.arrayContaining(["code-reviewer", "diff-reviewer"]))
+      expect(inv.rules.map((r) => r.slug)).toEqual(expect.arrayContaining(["agents-md", "coding-style"]))
+      expect(inv.agentsBySlug.get("code-reviewer")?.githubRepo).toBe("acme/dev-kit")
+      expect(inv.rulesBySlug.get("coding-style")?.githubRepo).toBe("acme/dev-kit")
+      expect(inv.agentOverlaps.length).toBeGreaterThanOrEqual(1)
+      expect(inv.ruleOverlaps.length).toBeGreaterThanOrEqual(1)
+
+      // Verify buildUploadPayload attributes subagent runs back to indexed GitHub agent repo
+      const fakeStats = {
+        since: Date.now() - 7 * 86_400_000,
+        until: Date.now(),
+        hasMiEnrichment: false,
+        collectorSources: [],
+        sessions: 4,
+        turns: 20,
+        agentMs: 60_000,
+        usage: [{ harness: "claude", model: "claude-sonnet-4-5", turns: 20, input: 1000, output: 500, cost: 0.1 }],
+        activity: { activeDays: 3, currentStreakDays: 3, longestStreakDays: 3, byDay: [] },
+        quality: { steered: 1, changedFiles: 5 },
+        efficiency: { cacheByHarness: [], cacheByModel: [] },
+        time: {
+          prompts: 0,
+          promptWaitMs: 0,
+          questions: 0,
+          questionWaitMs: 0,
+          interrupted: { turns: 0, ms: 0 },
+          failed: { turns: 0, ms: 0 },
+          looping: 0,
+        },
+        tools: { total: 10, errors: 0, byTool: [], mcpServers: [], topBash: [] },
+        friction: { denied: [], failedCommands: [] },
+        agents: {
+          modes: [],
+          subagents: [{ name: "code-reviewer", runs: 5, succeeded: 5, failed: 0, turns: 5, ms: 10_000, cost: 0.05, harnesses: ["claude"] }],
+        },
+        skills: { bySkill: [{ name: "pytest-helper", uses: 4, sessions: 2, harnesses: ["claude"] }] },
+        projects: [],
+      } as unknown as Stats
+
+      const { payload, scan } = buildUploadPayload(fakeStats, inv, { mode: "anonymous" })
+      expect(scan.ok).toBe(true)
+      const agentSig = payload.skills.find((s) => s.kind === "agent" && s.slug === "code-reviewer")
+      expect(agentSig).toBeDefined()
+      expect(agentSig?.githubRepo).toBe("acme/dev-kit")
+      expect(agentSig?.invocations).toBe(5)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("runAgents and runRules support list, overlaps, inspect, and filtered browse query parameters", async () => {
+    const { root, home, project } = createFixtureWorkspace()
+    const capturedUrls: string[] = []
+    const mockFetch: typeof fetch = (async (input: string | URL | Request) => {
+      capturedUrls.push(String(input))
+      return new Response(
+        JSON.stringify({
+          items: [],
+          counts: { total: 0, repos: 0 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )
+    }) as unknown as typeof fetch
+
+    try {
+      expect(await runCli(["--help"], project)).toBe(0)
+      expect(await runSkills(["list", "--format", "json"], project, { homeDir: home })).toBe(0)
+      expect(await runAgents(["list", "--format", "json"], project, { homeDir: home })).toBe(0)
+      expect(await runAgents(["inspect", "code-reviewer"], project, { homeDir: home })).toBe(0)
+      expect(await runRules(["list", "--format", "json"], project, { homeDir: home })).toBe(0)
+      expect(await runRules(["inspect", "coding-style"], project, { homeDir: home })).toBe(0)
+
+      expect(
+        await runAgents(
+          ["browse", "--harness", "codex", "--tag", "security", "--drifted", "--server", "https://skills.getmi.dev"],
+          project,
+          { homeDir: home, fetchFn: mockFetch },
+        ),
+      ).toBe(0)
+      expect(
+        await runRules(
+          ["browse", "--q", "clean", "--sort", "stars", "--server", "https://skills.getmi.dev"],
+          project,
+          { homeDir: home, fetchFn: mockFetch },
+        ),
+      ).toBe(0)
+
+      expect(capturedUrls[0]).toBe(
+        "https://skills.getmi.dev/api/v1/catalog?kind=agent&harness=codex&tag=security&drifted=true",
+      )
+      expect(capturedUrls[1]).toBe(
+        "https://skills.getmi.dev/api/v1/catalog?q=clean&kind=rule&sort=stars",
+      )
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("runRules install appends rule to AGENTS.md idempotently without overwriting existing content", async () => {
+    const { root, home, project } = createFixtureWorkspace()
+    const mockFetch: typeof fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: "cat_rule_1",
+              slug: "pragmatic-coding",
+              name: "pragmatic-coding",
+              kind: "rule",
+              githubRepo: "tomas-silva/dev-rules",
+              githubPath: "AGENTS.md",
+              content: "# Pragmatic Coding\n- Keep solutions focused.",
+            },
+          ],
+          counts: { total: 1, repos: 1 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof fetch
+
+    try {
+      const code1 = await runRules(
+        ["install", "tomas-silva/dev-rules", "--rule", "pragmatic-coding", "--server", "https://skills.getmi.dev"],
+        project,
+        { homeDir: home, fetchFn: mockFetch },
+      )
+      expect(code1).toBe(0)
+      const afterFirst = readFileSync(path.join(project, "AGENTS.md"), "utf8")
+      expect(afterFirst).toContain("# Project Rules")
+      expect(afterFirst).toContain("<!-- skills-rule: tomas-silva/dev-rules#pragmatic-coding -->")
+      expect(afterFirst).toContain("Keep solutions focused.")
+
+      // Running install a second time updates the marked block in place without duplicating it
+      const code2 = await runRules(
+        ["install", "tomas-silva/dev-rules", "--rule", "pragmatic-coding", "--server", "https://skills.getmi.dev"],
+        project,
+        { homeDir: home, fetchFn: mockFetch },
+      )
+      expect(code2).toBe(0)
+      const afterSecond = readFileSync(path.join(project, "AGENTS.md"), "utf8")
+      expect(afterSecond.split("<!-- skills-rule: tomas-silva/dev-rules#pragmatic-coding -->").length).toBe(2)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})

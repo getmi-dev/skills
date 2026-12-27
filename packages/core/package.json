@@ -1,0 +1,19 @@
+{
+  "name": "@mi-share/core",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./model": "./src/model.ts",
+    "./collectors": "./src/collectors/index.ts",
+    "./stats": "./src/stats.ts",
+    "./improve": "./src/improve.ts",
+    "./skills": "./src/skills.ts",
+    "./upload": "./src/upload.ts",
+    "./signing": "./src/signing.ts",
+    "./harness-cli": "./src/harness-cli.ts"
+  },
+  "dependencies": {
+    "@mi-share/shared": "workspace:*"
+  }
+}
