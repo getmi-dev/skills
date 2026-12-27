@@ -1,4 +1,5 @@
 // Opt-in background auto-sync (`mi-share auto on|off|status|run`).
+import { escapeXml } from "@mi-share/shared"
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
@@ -149,18 +150,13 @@ export function launchdPlistPath(homeDir = os.homedir()): string {
   return path.join(homeDir, "Library", "LaunchAgents", LAUNCHD_PLIST_NAME)
 }
 
-function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;")
-}
-
 function splitCommandArgs(execPath: string): string[] {
   const trimmed = execPath.trim()
   if (!trimmed) return ["mi-share"]
+  // Preserve absolute paths that contain spaces (e.g., `/Applications/My App/skills`)
+  if (trimmed.startsWith("/") && !/\s--?[a-z]/i.test(trimmed) && !/\s(?:run|src\/)/.test(trimmed)) {
+    return [trimmed]
+  }
   return trimmed.split(/\s+/).filter(Boolean)
 }
 

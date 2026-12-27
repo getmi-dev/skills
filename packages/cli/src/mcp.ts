@@ -112,9 +112,12 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
           enum: ["skill", "agent", "plugin", "tool", "rule", "permission", "mcp"],
           description: "Optional catalog item kind filter.",
         },
+        harness: { type: "string", description: "Optional harness filter (e.g. 'claude', 'codex', 'cursor')." },
+        tag: { type: "string", description: "Optional tag filter." },
+        drifted: { type: "boolean", description: "Filter to forked items whose upstream has changed." },
         sort: {
           type: "string",
-          enum: ["popular", "recent", "quality"],
+          enum: ["popular", "recent", "quality", "stars"],
           description: "Sort order (default: 'popular').",
         },
         limit: { type: "integer", minimum: 1, maximum: 50, description: "Max results to return (default: 10)." },

@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import {
+  computeLineDiff,
   computeStaticQualityScore,
   computeTelemetryConfidence,
   evaluateRepoQualityGate,
   normalizeContentForHash,
+  parseFrontmatter,
+  scanIngestPayload,
   scanSkillSecurity,
 } from "../src"
 
@@ -171,5 +174,55 @@ describe("repo quality gates, static quality score, and telemetry confidence", (
     })
     expect(high).toBeGreaterThanOrEqual(85)
     expect(high).toBeLessThanOrEqual(100)
+  })
+})
+
+describe("library-backed frontmatter, Myers diff, and hardened payload scanner", () => {
+  test("parseFrontmatter handles YAML block lists, folded multiline descriptions, and apostrophes", () => {
+    const md = [
+      "---",
+      'name: "pragmatic-coding"',
+      "description: >",
+      "  Don't over-engineer code.",
+      "  Keep functions small.",
+      "tags:",
+      "  - clean-code",
+      "  - review",
+      "---",
+      "",
+      "# Body",
+    ].join("\n")
+    const { data, body } = parseFrontmatter(md)
+    expect(data.name).toBe("pragmatic-coding")
+    expect(String(data.description)).toContain("Don't over-engineer code.")
+    expect(data.tags).toEqual(["clean-code", "review"])
+    expect(body.trim()).toBe("# Body")
+  })
+
+  test("computeLineDiff uses Myers diff even on >500-line documents with a single top insertion", () => {
+    const baseLines = Array.from({ length: 650 }, (_, i) => `line-${i + 1}`)
+    const left = baseLines.join("\n")
+    const right = ["inserted-header", ...baseLines].join("\n")
+    const diff = computeLineDiff(left, right)
+    const added = diff.filter((d) => d.type === "add")
+    const removed = diff.filter((d) => d.type === "remove")
+    expect(added.length).toBe(1)
+    expect(added[0]?.text).toBe("inserted-header")
+    expect(removed.length).toBe(0)
+  })
+
+  test("scanIngestPayload enforces recursion depth limits and catches npm/DB URI credentials", () => {
+    // Deeply nested object (>32 levels)
+    let nested: Record<string, unknown> = { ok: 1 }
+    for (let i = 0; i < 40; i++) nested = { child: nested }
+    const depthScan = scanIngestPayload(nested)
+    expect(depthScan.ok).toBe(false)
+    expect(depthScan.findings.some((f) => f.message.toLowerCase().includes("depth"))).toBe(true)
+
+    const npmScan = scanIngestPayload({ note: "npm_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" })
+    expect(npmScan.ok).toBe(false)
+
+    const dbScan = scanIngestPayload({ note: "postgres://admin:supersecret@db.internal:5432/prod" })
+    expect(dbScan.ok).toBe(false)
   })
 })

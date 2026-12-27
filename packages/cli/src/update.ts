@@ -55,39 +55,13 @@ export function parseSemver(raw: string): ParsedSemver | null {
  * Falls back to lexicographic comparison only if either string is not valid SemVer.
  */
 export function compareSemver(a: string, b: string): -1 | 0 | 1 {
-  const pa = parseSemver(a)
-  const pb = parseSemver(b)
-  if (!pa || !pb) {
-    if (a === b) return 0
-    return a < b ? -1 : 1
+  const cleanA = a.trim().replace(/^v/, "")
+  const cleanB = b.trim().replace(/^v/, "")
+  if (parseSemver(cleanA) && parseSemver(cleanB)) {
+    return Bun.semver.order(cleanA, cleanB)
   }
-  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1
-  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1
-  if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1
-
-  // Stable release > prerelease of same major.minor.patch
-  const aHasPre = pa.prerelease.length > 0
-  const bHasPre = pb.prerelease.length > 0
-  if (!aHasPre && !bHasPre) return 0
-  if (!aHasPre && bHasPre) return 1
-  if (aHasPre && !bHasPre) return -1
-
-  const len = Math.max(pa.prerelease.length, pb.prerelease.length)
-  for (let i = 0; i < len; i++) {
-    const ia = pa.prerelease[i]
-    const ib = pb.prerelease[i]
-    if (ia === undefined) return -1
-    if (ib === undefined) return 1
-    if (ia === ib) continue
-    const aNum = typeof ia === "number"
-    const bNum = typeof ib === "number"
-    if (aNum && bNum) return ia < ib ? -1 : 1
-    // Numeric identifiers always have lower precedence than non-numeric identifiers
-    if (aNum && !bNum) return -1
-    if (!aNum && bNum) return 1
-    return String(ia) < String(ib) ? -1 : 1
-  }
-  return 0
+  if (a === b) return 0
+  return a < b ? -1 : 1
 }
 
 export function isNewerVersion(candidate: string, current: string): boolean {

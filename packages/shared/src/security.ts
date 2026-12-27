@@ -31,6 +31,13 @@ const SECRET_PATTERNS: ReadonlyArray<SecretPattern> = [
   { code: "github_token", label: "GitHub token", regex: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/ },
   { code: "aws_access_key", label: "AWS access key ID", regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
   { code: "slack_token", label: "Slack token", regex: /\bxox[baprs]-[0-9A-Za-z-]{16,}\b/ },
+  { code: "npm_token", label: "npm access token", regex: /\bnpm_[A-Za-z0-9]{30,}\b/ },
+  { code: "pypi_token", label: "PyPI API token", regex: /\bpypi-[A-Za-z0-9_-]{40,}\b/ },
+  { code: "hf_token", label: "HuggingFace token", regex: /\bhf_[A-Za-z0-9]{30,}\b/ },
+  { code: "openrouter_key", label: "OpenRouter API key", regex: /\bsk-or-v1-[A-Fa-f0-9]{48,}\b/ },
+  { code: "groq_key", label: "Groq API key", regex: /\bgsk_[A-Za-z0-9]{32,}\b/ },
+  { code: "supabase_token", label: "Supabase token", regex: /\bsbp_[A-Fa-f0-9]{32,}\b/ },
+  { code: "db_uri_password", label: "Database connection string with password", regex: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?):\/\/[^/\s:@]+:[^/\s@]{4,}@[^\s/]+/i },
   { code: "google_api_key", label: "Google API key", regex: /\bAIza[0-9A-Za-z_-]{35}\b/ },
   { code: "bearer_token", label: "Bearer token", regex: /\bBearer\s+[A-Za-z0-9._~+/=-]{24,}\b/i },
   { code: "jwt_token", label: "JWT token", regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/ },
@@ -490,9 +497,25 @@ export function normalizeContentForHash(content: string): string {
  */
 export function scanIngestPayload(payload: unknown): ScanResult {
   const findings: ScanFinding[] = []
+  const MAX_SCAN_DEPTH = 32
+  const MAX_SCAN_NODES = 10_000
+  let visitedNodes = 0
+  let limitReported = false
 
-  const walk = (node: unknown, pathPrefix: string) => {
+  const walk = (node: unknown, pathPrefix: string, depth: number) => {
     if (node === null || node === undefined) return
+    visitedNodes++
+    if (depth > MAX_SCAN_DEPTH || visitedNodes > MAX_SCAN_NODES) {
+      if (!limitReported) {
+        limitReported = true
+        findings.push({
+          code: "payload_too_complex",
+          field: pathPrefix || "$",
+          message: "Telemetry rejected: payload exceeds maximum nesting depth or complexity.",
+        })
+      }
+      return
+    }
     if (typeof node === "string") {
       if (EMAIL_PATTERN.test(node)) {
         findings.push({
@@ -520,7 +543,7 @@ export function scanIngestPayload(payload: unknown): ScanResult {
       return
     }
     if (Array.isArray(node)) {
-      node.forEach((item, idx) => walk(item, `${pathPrefix}[${idx}]`))
+      node.forEach((item, idx) => walk(item, `${pathPrefix}[${idx}]`, depth + 1))
       return
     }
     if (typeof node === "object") {
@@ -544,7 +567,7 @@ export function scanIngestPayload(payload: unknown): ScanResult {
           })
           continue
         }
-        walk(val, nextPath)
+        walk(val, nextPath, depth + 1)
       }
     }
   }
@@ -580,6 +603,6 @@ export function scanIngestPayload(payload: unknown): ScanResult {
     }
   }
 
-  walk(payload, "")
+  walk(payload, "", 0)
   return { ok: findings.length === 0, findings }
 }

@@ -2,6 +2,7 @@
 // Parses `events.jsonl` when present, and falls back to `workspace.yaml` session metadata otherwise.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
+import { parseYaml } from "@mi-share/shared"
 import {
   emptyTokens,
   extractEditedFilesFromTools,
@@ -58,14 +59,13 @@ export function collectCopilot(options: CollectOptions = {}): CollectorOutput {
 function parseWorkspaceYaml(filePath: string): Record<string, string> {
   if (!existsSync(filePath)) return {}
   try {
-    const raw = readFileSync(filePath, "utf8")
+    const parsed = parseYaml(readFileSync(filePath, "utf8"))
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
     const out: Record<string, string> = {}
-    for (const line of raw.split(/\r?\n/)) {
-      const idx = line.indexOf(":")
-      if (idx <= 0) continue
-      const key = line.slice(0, idx).trim()
-      const val = line.slice(idx + 1).trim().replace(/^["']|["']$/g, "")
-      if (key) out[key] = val
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (val !== null && val !== undefined && typeof val !== "object") {
+        out[key] = String(val)
+      }
     }
     return out
   } catch {

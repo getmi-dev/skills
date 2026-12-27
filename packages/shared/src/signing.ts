@@ -1,5 +1,6 @@
 // Ed25519 device signing & hash-chained weekly rollup attestation.
-// Pure Web Crypto API only — works identically in Bun and Cloudflare Workers (zero Node built-ins).
+// Pure Web Crypto API + RFC 8785 JCS canonicalization — works identically in Bun and Cloudflare Workers.
+import canonicalize from "canonicalize"
 import type { PayloadAttestation, PublicStatsUploadPayload } from "./types"
 
 export interface DeviceKeyPair {
@@ -68,28 +69,18 @@ async function sha256HexBytes(data: Uint8Array<ArrayBuffer>): Promise<string> {
   return bytesToHex(new Uint8Array(digest))
 }
 
-function canonicalizeValue(value: unknown, excludeTopLevelAttestation: boolean): unknown {
-  if (value === null || typeof value !== "object") {
-    return value
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => (item === undefined ? null : canonicalizeValue(item, false)))
-  }
-  const input = value as Record<string, unknown>
-  const keys = Object.keys(input).sort()
-  const out: Record<string, unknown> = {}
-  for (const key of keys) {
-    if (excludeTopLevelAttestation && key === "attestation") continue
-    const val = input[key]
-    if (val === undefined) continue
-    out[key] = canonicalizeValue(val, false)
-  }
-  return out
-}
-
-/** Deterministic sorted-key JSON string excluding top-level `attestation`. */
+/** Deterministic RFC 8785 JCS canonical JSON string excluding top-level `attestation`. */
 export function canonicalizePayloadJson(payload: unknown): string {
-  return JSON.stringify(canonicalizeValue(payload, true))
+  let target: unknown = payload
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    const rest: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(payload as Record<string, unknown>)) {
+      if (k === "attestation" || v === undefined) continue
+      rest[k] = v
+    }
+    target = rest
+  }
+  return canonicalize(target) ?? JSON.stringify(target)
 }
 
 /**
@@ -228,7 +219,8 @@ export async function verifyRollupAttestation(
   }
 
   const computedHash = await computeCanonicalPayloadHash(payload)
-  if (computedHash !== att.payloadHash.toLowerCase()) {
+  const normalizedAttHash = att.payloadHash.toLowerCase()
+  if (computedHash !== normalizedAttHash || att.payloadHash !== normalizedAttHash) {
     return {
       ok: false,
       reason: "PAYLOAD_HASH_MISMATCH",

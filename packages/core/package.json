@@ -14,6 +14,10 @@
     "./harness-cli": "./src/harness-cli.ts"
   },
   "dependencies": {
-    "@mi-share/shared": "workspace:*"
+    "@mi-share/shared": "workspace:*",
+    "ini": "^7.0.0"
+  },
+  "devDependencies": {
+    "@types/ini": "^4.1.1"
   }
 }

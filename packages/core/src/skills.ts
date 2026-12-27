@@ -2,10 +2,11 @@
 // Walks project ancestors, ~/.agents/skills, and harness-specific directories; resolves symlinks,
 // git remotes, and skills-lock.json / .skill-lock.json to attribute local skills to canonical GitHub repos.
 import { createHash } from "node:crypto"
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { findSimilarDocs, slugify, type CatalogItemKind, type SimilarityMatch } from "@mi-share/shared"
+import ini from "ini"
+import { findSimilarDocs, parseFrontmatter, slugify, type CatalogItemKind, type SimilarityMatch } from "@mi-share/shared"
 
 export type LocalArtifactOrigin = "project" | "shared" | "harness"
 
@@ -153,7 +154,7 @@ function readSkillLockfiles(homeDir: string, directory?: string): Map<string, Lo
 
 export function normalizeGitHubRepo(raw: string): string | undefined {
   const cleaned = raw.trim().replace(/\.git$/, "")
-  const ssh = /^git@github\.com:([^/]+\/[^/\s]+)$/i.exec(cleaned)
+  const ssh = /^(?:ssh:\/\/)?git@github\.com[:/]([^/]+\/[^/\s]+)$/i.exec(cleaned)
   if (ssh?.[1]) return ssh[1]
   const https = /^https?:\/\/(?:www\.)?github\.com\/([^/]+\/[^/\s#?]+)/i.exec(cleaned)
   if (https?.[1]) return https[1]
@@ -163,6 +164,32 @@ export function normalizeGitHubRepo(raw: string): string | undefined {
 }
 
 const gitRemoteCache = new Map<string, { readonly root: string; readonly repo?: string } | null>()
+
+function resolveGitConfigPath(gitEntry: string): string | null {
+  try {
+    const st = statSync(gitEntry)
+    if (st.isDirectory()) {
+      const cfg = path.join(gitEntry, "config")
+      return existsSync(cfg) ? cfg : null
+    }
+    if (st.isFile()) {
+      // Git worktrees and submodules store `gitdir: <path>` in a `.git` file
+      const text = readFileSync(gitEntry, "utf8")
+      const match = /^gitdir:\s*(.+)$/im.exec(text)
+      if (!match?.[1]) return null
+      const resolvedDir = path.resolve(path.dirname(gitEntry), match[1].trim())
+      const directCfg = path.join(resolvedDir, "config")
+      if (existsSync(directCfg)) return directCfg
+      const commondirFile = path.join(resolvedDir, "commondir")
+      if (existsSync(commondirFile)) {
+        const commonRel = readFileSync(commondirFile, "utf8").trim()
+        const commonCfg = path.resolve(resolvedDir, commonRel, "config")
+        if (existsSync(commonCfg)) return commonCfg
+      }
+    }
+  } catch {}
+  return null
+}
 
 function resolveGitHubOriginForFile(realFilePath: string): { githubRepo?: string; githubPath?: string; githubUrl?: string } {
   let cur = path.dirname(realFilePath)
@@ -182,11 +209,14 @@ function resolveGitHubOriginForFile(realFilePath: string): { githubRepo?: string
   if (cached === undefined) {
     let repo: string | undefined
     try {
-      const gitConfig = path.join(gitRoot, ".git", "config")
-      if (existsSync(gitConfig)) {
-        const text = readFileSync(gitConfig, "utf8")
-        const originBlock = /\[remote "origin"\]([\s\S]*?)(?:\n\[|$)/.exec(text)?.[1]
-        const url = originBlock ? /^\s*url\s*=\s*(.+)$/m.exec(originBlock)?.[1]?.trim() : undefined
+      const gitConfig = resolveGitConfigPath(path.join(gitRoot, ".git"))
+      if (gitConfig) {
+        const parsed = ini.parse(readFileSync(gitConfig, "utf8")) as Record<string, unknown>
+        const originSection = parsed['remote "origin"']
+        const url =
+          originSection && typeof originSection === "object" && typeof (originSection as Record<string, unknown>).url === "string"
+            ? String((originSection as Record<string, unknown>).url).trim()
+            : undefined
         if (url) repo = normalizeGitHubRepo(url)
       }
     } catch {}
@@ -204,19 +234,12 @@ function resolveGitHubOriginForFile(realFilePath: string): { githubRepo?: string
 }
 
 function parseMarkdownFrontmatter(content: string): { name?: string; description?: string; tags: string[] } {
-  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content.slice(0, 4096))
-  if (!fm?.[1]) return { tags: [] }
-  const block = fm[1]
-  const name = /^\s*name:\s*["']?([^"'\r\n]+?)["']?\s*$/m.exec(block)?.[1]?.trim()
-  const description = /^\s*description:\s*["']?([^"'\r\n]+?)["']?\s*$/m.exec(block)?.[1]?.trim()
-  const tagsRaw = /^\s*tags:\s*\[([^\]]*)\]/m.exec(block)?.[1]
-  const tags = tagsRaw
-    ? tagsRaw
-        .split(",")
-        .map((t) => t.trim().replace(/^["']|["']$/g, ""))
-        .filter(Boolean)
-    : []
-  return { ...(name ? { name } : {}), ...(description ? { description } : {}), tags }
+  const fm = parseFrontmatter(content)
+  return {
+    ...(fm.name ? { name: fm.name } : {}),
+    ...(fm.description ? { description: fm.description } : {}),
+    tags: [...fm.tags],
+  }
 }
 
 function ancestorDirs(directory: string, relDirs: ReadonlyArray<string>): string[] {
