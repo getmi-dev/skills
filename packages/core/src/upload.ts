@@ -1,13 +1,17 @@
 // Builds and validates strictly sanitized public stats upload payloads (`--upload-preview` / `mi-share share`).
 // Guarantees zero prompts, zero source code, zero file paths, zero repo names, and zero secrets/PII.
+import { existsSync } from "node:fs"
 import { createHmac, randomBytes } from "node:crypto"
 import {
   duration,
   formatMoney,
   isoWeekFromDate,
+  parseIsoWeekMondayMs,
   sanitizeCommandPrefix,
   scanIngestPayload,
   slugify,
+  validateStatsInvariants,
+  type InvariantValidationResult,
   type PublicStatsUploadPayload,
   type ScanResult,
   type SkillUsageSignal,
@@ -46,15 +50,23 @@ export function generateDeviceId(): string {
   return randomBytes(12).toString("hex")
 }
 
+export const DEFAULT_BACKFILL_WEEKS = 12
+export const MAX_BACKFILL_WEEKS = 16
+
 /**
  * Transforms local `Stats` + optional `LocalSkillInventory` into a sanitized public upload payload.
- * Strips all project paths, file paths, command arguments, and prompts, then runs `scanIngestPayload`.
+ * Strips all project paths, file paths, command arguments, and prompts, then runs `scanIngestPayload`
+ * and `validateStatsInvariants`.
  */
 export function buildUploadPayload(
   stats: Stats,
   inventory: LocalSkillInventory | undefined,
   options: BuildUploadOptions = { mode: "anonymous" },
-): { readonly payload: PublicStatsUploadPayload; readonly scan: ScanResult } {
+): {
+  readonly payload: PublicStatsUploadPayload
+  readonly scan: ScanResult
+  readonly invariants: InvariantValidationResult
+} {
   const week = options.week ?? isoWeekFromDate(new Date(stats.until))
   const seed = options.localSeed ?? generateLocalSeed()
   const deviceId = options.deviceId !== undefined ? options.deviceId.trim() : undefined
@@ -79,11 +91,12 @@ export function buildUploadPayload(
     const diff = diffByModel.get(key)
     const undone = undoneByModel.get(key)
     const cache = cacheByModel.get(key)
+    const totalInput = cache ? Math.max(row.input, cache.read + cache.write) : row.input
     return {
       harness: row.harness,
       model: row.model || "default",
       turns: row.turns,
-      inputTokens: row.input,
+      inputTokens: totalInput,
       outputTokens: row.output,
       ...(cache ? { cacheReadTokens: cache.read, cacheWriteTokens: cache.write } : {}),
       ...(options.hideCost ? {} : { costUsd: Math.round(row.cost * 100) / 100 }),
@@ -189,7 +202,7 @@ export function buildUploadPayload(
     sessions: stats.sessions,
     turns: stats.turns,
     agentMs: stats.agentMs,
-    activeDays: stats.activity.activeDays,
+    activeDays: Math.min(7, Math.max(0, Math.floor(stats.activity.activeDays))),
     currentStreakDays: stats.activity.currentStreakDays,
     longestStreakDays: stats.activity.longestStreakDays,
     usage,
@@ -249,7 +262,8 @@ export function buildUploadPayload(
   }
 
   const scan = scanIngestPayload(payload)
-  return { payload, scan }
+  const invariants = validateStatsInvariants(payload)
+  return { payload, scan, invariants }
 }
 
 function sanitizePermissionLabel(raw: string): string {
@@ -277,24 +291,40 @@ function mergeSanitizedCounts(
     .slice(0, 8)
 }
 
-export function formatUploadPreview(payload: PublicStatsUploadPayload, scan: ScanResult): string {
+export function formatUploadPreview(
+  payload: PublicStatsUploadPayload,
+  scan: ScanResult,
+  invariants?: InvariantValidationResult,
+): string {
   const totalCost = payload.usage.reduce((s, u) => s + (u.costUsd ?? 0), 0)
   const costHidden = payload.usage.length > 0 && payload.usage.every((u) => u.costUsd === undefined)
   const deviceLine =
     payload.machineLabel || payload.deviceId
       ? `Device: ${payload.machineLabel ?? "unlabeled"}${payload.deviceId ? ` (${payload.deviceId.slice(0, 8)}…)` : ""}`
       : null
+  const inv = invariants ?? validateStatsInvariants(payload)
+  const invStatus =
+    inv.action === "accept"
+      ? "PASSED"
+      : inv.action === "quarantine"
+        ? `WARN (${inv.findings.length} anomaly finding(s) — may be quarantined)`
+        : `FAILED (${inv.findings.length} invariant violation(s))`
   const lines = [
-    `mi-share upload preview (${payload.week})`,
+    `skills upload preview (${payload.week})`,
     `Mode: ${payload.mode}${payload.leaderboardOptIn ? " (leaderboard opt-in)" : ""} · Contributor hash: ${payload.contributorHash.slice(0, 12)}…`,
     ...(deviceLine ? [deviceLine] : []),
     `Privacy scan: ${scan.ok ? "PASSED (0 secrets, 0 PII, 0 prompts, 0 file paths)" : `FAILED (${scan.findings.length} finding(s))`}`,
+    `Invariants:   ${invStatus}`,
     `Summary: ${payload.turns} turns across ${payload.sessions} sessions (${duration(payload.agentMs)}), harnesses: ${payload.harnesses.join(", ") || "none"}${costHidden ? ", cost: hidden" : `, cost: ${formatMoney(totalCost)}`}`,
     `Signals: ${payload.tools.totalCalls} tool calls · ${payload.tools.mcpServers.length} MCP servers · ${payload.skills.length} skills (${payload.skills.filter((s) => s.githubRepo).length} linked to GitHub repos)`,
   ]
   if (!scan.ok) {
     lines.push("", "Scan findings:")
     for (const f of scan.findings) lines.push(`  - [${f.code}] ${f.message}`)
+  }
+  if (inv.findings.length > 0) {
+    lines.push("", "Invariant findings:")
+    for (const f of inv.findings) lines.push(`  - [${f.severity}:${f.code}] ${f.message}`)
   }
   lines.push("", "Exact JSON payload:", JSON.stringify(payload, null, 2))
   return `${lines.join("\n")}\n`
@@ -306,6 +336,7 @@ export interface WeeklyBackfillEntry {
   readonly endMs: number
   readonly payload: PublicStatsUploadPayload
   readonly scan: ScanResult
+  readonly invariants: InvariantValidationResult
 }
 
 export interface BuildBackfillOptions extends BuildUploadOptions {
@@ -323,55 +354,196 @@ export function startOfIsoWeekUtc(epochMs: number): number {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - (utcDay - 1))
 }
 
-/** Parses a `--backfill` window string (e.g. "12w", "8", "90d") into clamped ISO weeks (1..16). */
+/** Parses a `--backfill` / `--weeks` window string (e.g. "12w", "8", "90d") into clamped ISO weeks (1..16). */
 export function parseBackfillWeeks(raw?: string): number {
-  if (!raw || !raw.trim()) return 12
+  if (!raw || !raw.trim()) return DEFAULT_BACKFILL_WEEKS
   const cleaned = raw.trim().toLowerCase()
   const wMatch = /^(\d+)w?$/.exec(cleaned)
   if (wMatch?.[1]) {
-    return Math.max(1, Math.min(16, Number(wMatch[1])))
+    return Math.max(1, Math.min(MAX_BACKFILL_WEEKS, Number(wMatch[1])))
   }
   const dMatch = /^(\d+)d$/.exec(cleaned)
   if (dMatch?.[1]) {
-    return Math.max(1, Math.min(16, Math.ceil(Number(dMatch[1]) / 7)))
+    return Math.max(1, Math.min(MAX_BACKFILL_WEEKS, Math.ceil(Number(dMatch[1]) / 7)))
   }
-  return 12
+  return DEFAULT_BACKFILL_WEEKS
+}
+
+/** Computes accurate UTC active-day streaks up to `asOfMs` across the entire collected dataset. */
+function computeDatasetStreakAsOf(
+  dataset: CollectorDataset,
+  asOfMs: number,
+): { readonly currentStreakDays: number; readonly longestStreakDays: number } {
+  const dayMs = 86_400_000
+  const utcDayNums = new Set<number>()
+  for (const session of dataset.sessions) {
+    if (session.utility) continue
+    for (const turn of session.turns) {
+      if (turn.startedAt <= asOfMs) {
+        utcDayNums.add(Math.floor(turn.startedAt / dayMs))
+      }
+    }
+  }
+  for (const lost of dataset.lostTurns) {
+    if (lost.startedAt <= asOfMs) {
+      utcDayNums.add(Math.floor(lost.startedAt / dayMs))
+    }
+  }
+  if (utcDayNums.size === 0) return { currentStreakDays: 0, longestStreakDays: 0 }
+
+  const sorted = [...utcDayNums].sort((a, b) => a - b)
+  let longestStreakDays = 0
+  let run = 0
+  let prev: number | undefined
+  for (const d of sorted) {
+    run = prev !== undefined && d === prev + 1 ? run + 1 : 1
+    if (run > longestStreakDays) longestStreakDays = run
+    prev = d
+  }
+
+  const todayDay = Math.floor(asOfMs / dayMs)
+  let cursor = utcDayNums.has(todayDay) ? todayDay : todayDay - 1
+  let currentStreakDays = 0
+  while (utcDayNums.has(cursor)) {
+    currentStreakDays++
+    cursor--
+  }
+
+  return { currentStreakDays, longestStreakDays }
+}
+
+/**
+ * Builds a single strictly ISO-week-bounded upload payload (UTC Monday 00:00 -> next Monday 00:00)
+ * for either the current week or a specified `YYYY-Www` week.
+ */
+export function buildIsoWeekUploadPayload(
+  dataset: CollectorDataset,
+  inventory: LocalSkillInventory | undefined,
+  options: BuildUploadOptions & {
+    readonly week?: string
+    readonly nowMs?: number
+    readonly checkDiffKept?: boolean
+    readonly gitRunner?: StatsGitRunner
+  } = { mode: "anonymous" },
+): WeeklyBackfillEntry {
+  const nowMs = options.nowMs ?? Date.now()
+  const WEEK_MS = 7 * 86_400_000
+  let startMs: number
+  let week: string
+  if (options.week) {
+    const parsed = parseIsoWeekMondayMs(options.week)
+    if (parsed === null) {
+      throw new Error(`Invalid ISO week "${options.week}". Expected YYYY-Www (e.g. ${isoWeekFromDate(new Date(nowMs))}).`)
+    }
+    startMs = parsed
+    week = options.week.trim()
+  } else {
+    startMs = startOfIsoWeekUtc(nowMs)
+    week = isoWeekFromDate(new Date(startMs))
+  }
+  const endMs = startMs + WEEK_MS
+  const asOfMs = Math.min(nowMs, endMs - 1)
+  const rawStats = computeStats(dataset, {
+    since: startMs,
+    until: endMs,
+    now: asOfMs,
+    checkDiffKept: options.checkDiffKept,
+    gitRunner: options.gitRunner,
+  })
+  const streaks = computeDatasetStreakAsOf(dataset, asOfMs)
+  const weekStats: Stats = {
+    ...rawStats,
+    activity: {
+      ...rawStats.activity,
+      activeDays: Math.min(7, rawStats.activity.activeDays),
+      currentStreakDays: Math.max(rawStats.activity.currentStreakDays, streaks.currentStreakDays),
+      longestStreakDays: Math.max(rawStats.activity.longestStreakDays, streaks.longestStreakDays),
+    },
+  }
+  const currentWeek = isoWeekFromDate(new Date(nowMs))
+  const { payload, scan, invariants } = buildUploadPayload(weekStats, inventory, {
+    ...options,
+    week,
+    ingestSource: options.ingestSource ?? (week === currentWeek ? "live" : "backfill"),
+  })
+  return { week, startMs, endMs, payload, scan, invariants }
+}
+
+function createCachedGitRunner(baseRunner?: StatsGitRunner): StatsGitRunner {
+  const runner: StatsGitRunner =
+    baseRunner ??
+    ((cwd, args) => {
+      if (!cwd || !existsSync(cwd)) return undefined
+      try {
+        const proc = Bun.spawnSync(["git", ...args], {
+          cwd,
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+        })
+        if (proc.exitCode !== 0) return undefined
+        return proc.stdout.toString()
+      } catch {
+        return undefined
+      }
+    })
+  const cache = new Map<string, string | undefined>()
+  return (cwd, args) => {
+    const key = `${cwd}\0${args.join("\0")}`
+    if (!cache.has(key)) {
+      cache.set(key, runner(cwd, args))
+    }
+    return cache.get(key)
+  }
 }
 
 /**
  * Slices a single collected multi-harness `CollectorDataset` into chronological UTC ISO-week
- * upload payloads (oldest -> newest) for `miskills share --backfill`. Skips empty weeks.
+ * upload payloads (oldest -> newest) for `skills share` backfill. Skips empty weeks.
  */
 export function buildWeeklyBackfillPayloads(
   dataset: CollectorDataset,
   inventory: LocalSkillInventory | undefined,
   options: BuildBackfillOptions = { mode: "anonymous" },
 ): ReadonlyArray<WeeklyBackfillEntry> {
-  const weekCount = Math.max(1, Math.min(16, Math.floor(options.weeks ?? 12)))
+  const weekCount = Math.max(1, Math.min(MAX_BACKFILL_WEEKS, Math.floor(options.weeks ?? DEFAULT_BACKFILL_WEEKS)))
   const nowMs = options.nowMs ?? Date.now()
   const currentWeekStart = startOfIsoWeekUtc(nowMs)
   const WEEK_MS = 7 * 86_400_000
+  const cachedGitRunner = options.checkDiffKept === false ? undefined : createCachedGitRunner(options.gitRunner)
 
   const entries: WeeklyBackfillEntry[] = []
   for (let offset = weekCount - 1; offset >= 0; offset--) {
     const startMs = currentWeekStart - offset * WEEK_MS
     const endMs = startMs + WEEK_MS
+    const asOfMs = Math.min(nowMs, endMs - 1)
     const week = isoWeekFromDate(new Date(startMs))
-    const weekStats = computeStats(dataset, {
+    const rawStats = computeStats(dataset, {
       since: startMs,
       until: endMs,
-      now: Math.min(nowMs, endMs - 1),
+      now: asOfMs,
       checkDiffKept: options.checkDiffKept,
-      gitRunner: options.gitRunner,
+      ...(cachedGitRunner ? { gitRunner: cachedGitRunner } : {}),
     })
-    if (weekStats.turns <= 0) continue
+    if (rawStats.turns <= 0) continue
 
-    const { payload, scan } = buildUploadPayload(weekStats, inventory, {
+    const streaks = computeDatasetStreakAsOf(dataset, asOfMs)
+    const weekStats: Stats = {
+      ...rawStats,
+      activity: {
+        ...rawStats.activity,
+        activeDays: Math.min(7, rawStats.activity.activeDays),
+        currentStreakDays: Math.max(rawStats.activity.currentStreakDays, streaks.currentStreakDays),
+        longestStreakDays: Math.max(rawStats.activity.longestStreakDays, streaks.longestStreakDays),
+      },
+    }
+
+    const { payload, scan, invariants } = buildUploadPayload(weekStats, inventory, {
       ...options,
       week,
-      ingestSource: "backfill",
+      ingestSource: options.ingestSource ?? (offset === 0 ? "live" : "backfill"),
     })
-    entries.push({ week, startMs, endMs, payload, scan })
+    entries.push({ week, startMs, endMs, payload, scan, invariants })
   }
 
   return entries
@@ -382,8 +554,8 @@ export function formatBackfillPreview(
   meta: { readonly weeksRequested: number; readonly mode: "attributed" | "anonymous"; readonly hideCost?: boolean },
 ): string {
   const lines = [
-    `miskills backfill preview (${meta.weeksRequested}w · ${meta.mode}${meta.hideCost ? " · cost hidden" : ""})`,
-    "Week      Sessions   Turns  Harnesses                  Skills  Privacy",
+    `skills share preview (${meta.weeksRequested}w window · ${meta.mode}${meta.hideCost ? " · cost hidden" : ""})`,
+    "Week      Sessions   Turns  Harnesses                  Skills  Checks",
   ]
   let totalSessions = 0
   let totalTurns = 0
@@ -397,7 +569,13 @@ export function formatBackfillPreview(
       if (sk.githubRepo) linkedSkills.add(sk.slug)
     }
     const harnesses = e.payload.harnesses.join(", ").slice(0, 24).padEnd(24)
-    const status = e.scan.ok ? "PASS" : `FAIL(${e.scan.findings.length})`
+    const status = !e.scan.ok
+      ? `PRIVACY_FAIL(${e.scan.findings.length})`
+      : e.invariants.action === "reject"
+        ? `INVARIANT_FAIL(${e.invariants.findings.length})`
+        : e.invariants.action === "quarantine"
+          ? `WARN(${e.invariants.findings.length})`
+          : "PASS"
     lines.push(
       `${e.week}  ${String(e.payload.sessions).padStart(8)}  ${String(e.payload.turns).padStart(6)}  ${harnesses}  ${String(e.payload.skills.length).padStart(6)}  ${status}`,
     )

@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { isValidDeviceId, verifyRollupAttestation, type PublicStatsUploadPayload } from "@mi-share/shared"
-import { configDir, deviceKeyPath, loadConfig, saveAuth } from "../src/config"
-import { runShare } from "../src/share"
+import {
+  isValidDeviceId,
+  validateStatsInvariants,
+  verifyRollupAttestation,
+  type BackfillBatchUploadPayload,
+  type PublicStatsUploadPayload,
+} from "@mi-share/shared"
+import { configDir, deviceKeyPath, loadConfig, saveAuth, saveConfig } from "../src/config"
+import { runShare, runStatus } from "../src/share"
 
 const tempDirs: string[] = []
 function makeTempHome(): string {
@@ -135,9 +141,148 @@ describe("mi-share CLI deviceId & --device-label", () => {
       ])
       expect(secondSent!.attestation?.prevRollupHash).toBe(afterFirstUpload.lastRollupHash)
       expect((await verifyRollupAttestation(secondSent!)).ok).toBe(true)
+      // One-off --server must NOT overwrite saved default server
+      expect(loadConfig(home).server).toBe("https://skills.getmi.dev")
     } finally {
       process.stdout.write = origWrite
       console.error = origError
+    }
+  })
+
+  test("runShare backfills multi-week logs by default, syncs server deviceKey hash chain, supports --org batch, and passes invariants", async () => {
+    const home = makeTempHome()
+    saveAuth({ handle: "alice", accessToken: "mi_share_test_token_123456" }, home)
+    // Intentionally set a stale local lastRollupHash to prove server sync wins
+    const initCfg = loadConfig(home)
+    saveConfig({ ...initCfg, lastRollupHash: "0".repeat(64) }, home)
+
+    // Seed native Claude JSONL turns spanning 2 distinct ISO weeks (2026-W52 and 2026-W53)
+    const claudeProj = path.join(home, ".claude", "projects", "demo-proj")
+    mkdirSync(claudeProj, { recursive: true })
+    const lines = [
+      JSON.stringify({
+        type: "user",
+        sessionId: "sess-w52",
+        cwd: "/tmp/demo",
+        timestamp: "2026-12-22T10:00:00.000Z",
+        message: { role: "user", content: "Run tests" },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        sessionId: "sess-w52",
+        timestamp: "2026-12-22T10:00:05.000Z",
+        message: {
+          role: "assistant",
+          model: "claude-sonnet-4-5",
+          usage: { input_tokens: 500, output_tokens: 150 },
+          content: [{ type: "text", text: "Done." }],
+        },
+      }),
+      JSON.stringify({
+        type: "user",
+        sessionId: "sess-w53",
+        cwd: "/tmp/demo",
+        timestamp: "2026-12-28T09:00:00.000Z",
+        message: { role: "user", content: "Check CLI" },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        sessionId: "sess-w53",
+        timestamp: "2026-12-28T09:00:08.000Z",
+        message: {
+          role: "assistant",
+          model: "claude-sonnet-4-5",
+          usage: { input_tokens: 800, output_tokens: 220 },
+          content: [{ type: "text", text: "All good." }],
+        },
+      }),
+    ]
+    writeFileSync(path.join(claudeProj, "session.jsonl"), `${lines.join("\n")}\n`, "utf8")
+
+    const serverChainHead = "a".repeat(64)
+    const calledUrls: string[] = []
+    let sentBatch: BackfillBatchUploadPayload | null = null
+    const nowMs = Date.parse("2026-12-28T12:00:00.000Z")
+
+    const origLog = console.log
+    const origWrite = process.stdout.write.bind(process.stdout)
+    console.log = () => {}
+    process.stdout.write = (() => true) as typeof process.stdout.write
+
+    try {
+      const code = await runShare(["--attributed", "--org", "acme", "--server", "http://localhost:8787"], home, {
+        homeDir: home,
+        nowMs,
+        fetchFn: (async (url: string | URL | Request, init?: RequestInit) => {
+          const urlStr = typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url
+          calledUrls.push(urlStr)
+          if (urlStr.endsWith("/api/v1/devices/register")) {
+            return new Response(
+              JSON.stringify({ ok: true, deviceKey: { lastRollupHash: serverChainHead } }),
+              { status: 200 },
+            )
+          }
+          sentBatch = JSON.parse(String(init?.body ?? "{}")) as BackfillBatchUploadPayload
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              acceptedWeeks: sentBatch.weeks.length,
+              totalTurns: 2,
+              totalSkillsCredited: 0,
+              lastPayloadHash: sentBatch.weeks.at(-1)?.attestation?.payloadHash,
+            }),
+            { status: 200 },
+          )
+        }) as unknown as typeof fetch,
+      })
+
+      expect(code).toBe(0)
+      expect(calledUrls).toEqual([
+        "http://localhost:8787/api/v1/devices/register",
+        "http://localhost:8787/api/v1/orgs/acme/ingest/batch",
+      ])
+      expect(sentBatch).not.toBeNull()
+      expect(sentBatch!.weeks.map((w) => w.week)).toEqual(["2026-W52", "2026-W53"])
+      expect(sentBatch!.weeks[0]!.ingestSource).toBe("backfill")
+      expect(sentBatch!.weeks[1]!.ingestSource).toBe("live")
+      expect(sentBatch!.weeks[0]!.clientVersion).toBeTruthy()
+      // Hash chain starts from server's lastRollupHash and links W52 -> W53
+      expect(sentBatch!.weeks[0]!.attestation?.prevRollupHash).toBe(serverChainHead)
+      expect(sentBatch!.weeks[1]!.attestation?.prevRollupHash).toBe(sentBatch!.weeks[0]!.attestation?.payloadHash)
+      for (const w of sentBatch!.weeks) {
+        expect((await verifyRollupAttestation(w)).ok).toBe(true)
+        expect(validateStatsInvariants(w, { now: new Date(nowMs) }).action).toBe("accept")
+      }
+      expect(loadConfig(home).lastRollupHash).toBe(sentBatch!.weeks[1]!.attestation?.payloadHash)
+    } finally {
+      console.log = origLog
+      process.stdout.write = origWrite
+    }
+  })
+
+  test("runStatus --json --verify checks remote trust status cleanly", async () => {
+    const home = makeTempHome()
+    saveAuth({ handle: "alice", accessToken: "mi_share_tok" }, home)
+    let out = ""
+    const origWrite = process.stdout.write.bind(process.stdout)
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      out += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8")
+      return true
+    }) as typeof process.stdout.write
+    try {
+      const code = await runStatus(["--json", "--verify", "--server", "http://localhost:8787"], home, {
+        homeDir: home,
+        fetchFn: (async () =>
+          new Response(
+            JSON.stringify({ authenticated: true, user: { handle: "alice", maxTrustTier: 2 } }),
+            { status: 200 },
+          )) as unknown as typeof fetch,
+      })
+      expect(code).toBe(0)
+      const parsed = JSON.parse(out) as { remoteCheck: { reachable: boolean; authenticated: boolean; maxTrustTier: number } }
+      expect(parsed.remoteCheck).toMatchObject({ reachable: true, authenticated: true, maxTrustTier: 2 })
+    } finally {
+      process.stdout.write = origWrite
     }
   })
 })

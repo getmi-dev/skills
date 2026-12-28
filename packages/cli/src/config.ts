@@ -281,6 +281,11 @@ export function loadAuth(homeDir = os.homedir()): MiShareAuth {
   }
 }
 
+export function resolveAuthToken(homeDir = os.homedir()): string | undefined {
+  const auth = loadAuth(homeDir)
+  return auth.accessToken ?? process.env.MI_SKILLS_API_KEY ?? process.env.MI_HUB_API_KEY ?? undefined
+}
+
 export function saveAuth(auth: MiShareAuth, homeDir = os.homedir()): void {
   const dir = configDir(homeDir)
   mkdirSync(dir, { recursive: true })

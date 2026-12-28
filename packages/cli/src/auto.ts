@@ -6,18 +6,24 @@ import os from "node:os"
 import path from "node:path"
 import { parseArgs } from "node:util"
 import {
+  buildIsoWeekUploadPayload,
   buildUploadPayload,
+  buildWeeklyBackfillPayloads,
+  collectAllHarnesses,
   discoverLocalSkills,
-  parsePeriod,
-  readStats,
+  signRollupPayload,
+  startOfIsoWeekUtc,
   type LocalSkillInventory,
   type Stats,
 } from "@mi-share/core"
+import { scanIngestPayload, validateStatsInvariants, type BackfillBatchUploadPayload } from "@mi-share/shared"
+import pkg from "../package.json"
 import {
   configDir,
   defaultAutoSyncConfig,
-  loadAuth,
   loadConfig,
+  loadOrCreateDeviceKeyPair,
+  resolveAuthToken,
   saveConfig,
   type AutoSyncBackend,
   type AutoSyncInterval,
@@ -280,9 +286,9 @@ export function resolveDefaultBackend(platform: NodeJS.Platform): AutoSyncBacken
 }
 
 export function resolveMiShareExecPath(whichFn: UpdateWhichFn = defaultWhich): string {
-  const bin = whichFn("mi-share")
+  const bin = whichFn("skills") ?? whichFn("mi-skills") ?? whichFn("mi-share")
   if (bin) return bin
-  return "mi-share"
+  return "skills"
 }
 
 // ── Quiet Background Cycle (`mi-share auto run`) ─────────────────────────────
@@ -332,10 +338,10 @@ export async function runAutoCycle(options: {
   const fetchFn = options.fetchFn ?? fetch
 
   const initialCfg = loadConfig(homeDir)
-  const auth = loadAuth(homeDir)
+  const token = resolveAuthToken(homeDir)
   const server = (options.server ?? initialCfg.server).replace(/\/$/, "")
 
-  // 1. Upload sanitized rollup if autoSync is enabled
+  // 1. Upload sanitized, Ed25519-signed rollup(s) if autoSync is enabled
   let syncResult: AutoRunCycleResult["sync"] = {
     attempted: false,
     ok: true,
@@ -344,81 +350,167 @@ export async function runAutoCycle(options: {
 
   if (initialCfg.autoSync?.enabled) {
     const mode = initialCfg.autoSync.mode
-    if (mode === "attributed" && !auth.accessToken) {
+    if (mode === "attributed" && !token) {
       syncResult = {
         attempted: true,
         ok: false,
         status: "error",
-        error: "Attributed auto-sync requires login (`mi-share login`) or switching to `--anonymous`.",
+        error: "Attributed auto-sync requires login (`skills login`) or switching to `--anonymous`.",
       }
     } else {
       try {
-        const period = initialCfg.autoSync.interval === "weekly" ? "7d" : "7d"
-        const since = parsePeriod(period, nowMs)
-        const stats =
-          options.stats ??
-          readStats({
-            ...(since !== undefined ? { since } : {}),
-            now: nowMs,
-            ...(homeDir !== undefined ? { homeDir } : {}),
-          })
         const inventory =
           options.inventory ??
           discoverLocalSkills({
             directory: cwd,
             ...(homeDir !== undefined ? { homeDir } : {}),
           })
-        const { payload, scan } = buildUploadPayload(stats, inventory, {
+        const deviceKeyPair = await loadOrCreateDeviceKeyPair(homeDir)
+
+        // Register Ed25519 device key & sync chain head when authenticated
+        let prevHash: string | undefined = initialCfg.lastRollupHash
+        if (!options.dryRun && token) {
+          try {
+            const regRes = await fetchFn(`${server}/api/v1/devices/register`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                accept: "application/json",
+                authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                keyId: deviceKeyPair.keyId,
+                deviceId: initialCfg.deviceId,
+                publicKey: deviceKeyPair.publicKey,
+              }),
+              ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+                ? { signal: AbortSignal.timeout(8_000) }
+                : {}),
+            })
+            if (regRes.ok) {
+              const regData = (await regRes.json()) as {
+                deviceKey?: { readonly lastRollupHash?: string | null }
+              }
+              if (regData?.deviceKey && "lastRollupHash" in regData.deviceKey) {
+                prevHash =
+                  typeof regData.deviceKey.lastRollupHash === "string" && regData.deviceKey.lastRollupHash.length === 64
+                    ? regData.deviceKey.lastRollupHash
+                    : undefined
+              }
+            }
+          } catch {}
+        }
+
+        const buildOpts = {
           mode,
           hideCost: initialCfg.hideCost,
           leaderboardOptIn: initialCfg.leaderboardOptIn,
           localSeed: initialCfg.localSeed,
           deviceId: initialCfg.deviceId,
           ...(initialCfg.machineLabel ? { machineLabel: initialCfg.machineLabel } : {}),
-        })
+          clientVersion: options.currentVersion ?? pkg.version,
+        } as const
 
-        if (!scan.ok) {
+        const unsignedEntries = (() => {
+          if (options.stats) {
+            const built = buildUploadPayload(options.stats, inventory, buildOpts)
+            return [{ week: built.payload.week, payload: built.payload, scan: built.scan, invariants: built.invariants }]
+          }
+          // Backfill up to 4 ISO weeks in background cycles to catch any missed days/weeks
+          const backfillWeeks = 4
+          const oldestStartMs = startOfIsoWeekUtc(nowMs) - (backfillWeeks - 1) * 7 * 86_400_000
+          const dataset = collectAllHarnesses({
+            since: oldestStartMs - 4 * 7 * 86_400_000,
+            ...(homeDir !== undefined ? { homeDir } : {}),
+          })
+          const backfilled = buildWeeklyBackfillPayloads(dataset, inventory, {
+            ...buildOpts,
+            weeks: backfillWeeks,
+            nowMs,
+          })
+          if (backfilled.length > 0) return backfilled
+          return [buildIsoWeekUploadPayload(dataset, inventory, { ...buildOpts, nowMs })]
+        })()
+
+        const failedPrivacy = unsignedEntries.find((e) => !e.scan.ok)
+        const failedInvariant = unsignedEntries.find((e) => e.invariants.action === "reject")
+
+        if (failedPrivacy) {
           syncResult = {
             attempted: true,
             ok: false,
             status: "error",
-            error: `Privacy scanner blocked upload (${scan.findings.length} finding(s)).`,
+            error: `Privacy scanner blocked upload (${failedPrivacy.scan.findings.length} finding(s)).`,
           }
-        } else if (options.dryRun) {
+        } else if (failedInvariant) {
           syncResult = {
             attempted: true,
-            ok: true,
-            status: "ok",
-            turns: payload.turns,
-            week: payload.week,
+            ok: false,
+            status: "error",
+            error: `Invariant validator blocked upload (${failedInvariant.invariants.findings.length} finding(s)).`,
           }
         } else {
-          const res = await fetchFn(`${server}/api/v1/ingest`, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              ...(auth.accessToken ? { authorization: `Bearer ${auth.accessToken}` } : {}),
-            },
-            body: JSON.stringify(payload),
-            ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-              ? { signal: AbortSignal.timeout(10_000) }
-              : {}),
-          })
-          if (!res.ok) {
-            const body = await res.text()
-            syncResult = {
-              attempted: true,
-              ok: false,
-              status: "error",
-              error: `Server returned HTTP ${res.status}: ${body.slice(0, 160)}`,
+          const signedWeeks = []
+          for (const entry of unsignedEntries) {
+            const signed = await signRollupPayload(entry.payload, deviceKeyPair, prevHash)
+            if (!scanIngestPayload(signed).ok || validateStatsInvariants(signed).action === "reject") {
+              throw new Error(`Signed payload failed validation on ${entry.week}.`)
             }
-          } else {
+            signedWeeks.push(signed)
+            prevHash = signed.attestation.payloadHash
+          }
+
+          const totalTurns = signedWeeks.reduce((s, w) => s + w.turns, 0)
+          const latestWeek = signedWeeks[signedWeeks.length - 1]!.week
+
+          if (options.dryRun) {
             syncResult = {
               attempted: true,
               ok: true,
               status: "ok",
-              turns: payload.turns,
-              week: payload.week,
+              turns: totalTurns,
+              week: latestWeek,
+            }
+          } else {
+            const isBatch = signedWeeks.length > 1
+            const url = isBatch ? `${server}/api/v1/ingest/batch` : `${server}/api/v1/ingest`
+            const body = isBatch
+              ? ({ schemaVersion: 1, source: "backfill", weeks: signedWeeks } satisfies BackfillBatchUploadPayload)
+              : signedWeeks[0]!
+            const res = await fetchFn(url, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                accept: "application/json",
+                ...(token ? { authorization: `Bearer ${token}` } : {}),
+              },
+              body: JSON.stringify(body),
+              ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+                ? { signal: AbortSignal.timeout(10_000) }
+                : {}),
+            })
+            if (!res.ok) {
+              const errBody = await res.text()
+              syncResult = {
+                attempted: true,
+                ok: false,
+                status: "error",
+                error: `Server returned HTTP ${res.status}: ${errBody.slice(0, 160)}`,
+              }
+            } else {
+              if (prevHash) {
+                try {
+                  const latestCfg = loadConfig(homeDir)
+                  saveConfig({ ...latestCfg, lastRollupHash: prevHash }, homeDir)
+                } catch {}
+              }
+              syncResult = {
+                attempted: true,
+                ok: true,
+                status: "ok",
+                turns: totalTurns,
+                week: latestWeek,
+              }
             }
           }
         }
@@ -594,9 +686,9 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
     const execPath = options.execPath ?? resolveMiShareExecPath(which)
 
     if (mode === "attributed") {
-      const auth = loadAuth(homeDir)
-      if (!auth.accessToken && !values["dry-run"]) {
-        stderr("mi-share auto on: --attributed requires login (`mi-share login`) or pass --anonymous.\n")
+      const token = resolveAuthToken(homeDir)
+      if (!token && !values["dry-run"]) {
+        stderr("mi-share auto on: --attributed requires login (`skills login`) or pass --anonymous.\n")
         return 1
       }
     }

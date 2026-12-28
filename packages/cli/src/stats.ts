@@ -17,6 +17,7 @@ import {
   type StatsFormat,
   type StatsTab,
 } from "@mi-share/core"
+import pkg from "../package.json"
 import { loadConfig } from "./config"
 import { collectOfflineNotices, formatTerminalNotices } from "./notify"
 
@@ -149,18 +150,21 @@ export async function runStats(argv: string[], cwd = process.cwd(), options: Cli
       ...(options.homeDir ? { homeDir: options.homeDir } : {}),
     })
     const mode = values.attributed ? "attributed" : values.anonymous ? "anonymous" : cfg.defaultMode
-    const { payload, scan } = buildUploadPayload(stats, inventory, {
+    const { payload, scan, invariants } = buildUploadPayload(stats, inventory, {
       mode,
       hideCost: values["hide-cost"] ?? cfg.hideCost,
       leaderboardOptIn: values.leaderboard ?? cfg.leaderboardOptIn,
       localSeed: cfg.localSeed,
+      deviceId: cfg.deviceId,
+      ...(cfg.machineLabel ? { machineLabel: cfg.machineLabel } : {}),
+      clientVersion: pkg.version,
     })
     if (values.format === "json") {
-      process.stdout.write(`${JSON.stringify({ scan, payload }, null, 2)}\n`)
+      process.stdout.write(`${JSON.stringify({ scan, invariants, payload }, null, 2)}\n`)
     } else {
-      process.stdout.write(formatUploadPreview(payload, scan))
+      process.stdout.write(formatUploadPreview(payload, scan, invariants))
     }
-    return scan.ok ? 0 : 1
+    return scan.ok && invariants.action !== "reject" ? 0 : 1
   }
 
   let comparison: BenchmarkComparison | null = null

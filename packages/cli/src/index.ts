@@ -1,9 +1,10 @@
 import pkg from "../package.json"
-import { runLogin, runLogout } from "./auth"
+import { runLogin, runLogout, runWhoami } from "./auth"
 import { runAuto } from "./auto"
 import { runCard } from "./card"
 import { runImprove } from "./improve"
 import { runKeys } from "./keys"
+import { runClaim, runConfig, runOrgs } from "./manage"
 import { runMcp } from "./mcp"
 import { runNotify } from "./notify"
 import { runShare, runStatus } from "./share"
@@ -12,41 +13,57 @@ import { runStats } from "./stats"
 import { runUpdate } from "./update"
 import { runWebhooks } from "./webhooks"
 
-export const ROOT_HELP = `skills — harness-agnostic analytics, workflow improvement, and skill/agent sharing for Mi Skills
+export const ROOT_HELP = `skills — harness-agnostic analytics, workflow improvement, and skill/agent/rule discovery for Mi Skills
 
 Usage:
   skills <command> [options]
 
-Commands:
-  stats       Cross-harness local analytics (Claude, Codex, OpenCode, Antigravity, Pi, Cursor, Copilot + mi.db)
-  improve     Mine local sessions & PR reviews for AGENTS.md, permission, skill, agent & routing improvements
-  list        List discovered local skills, agents, rules, and MCP servers (shortcut for \`skills skills list\`)
-  overlaps    Find overlapping or similar local skills & agents
-  browse      Browse & filter indexed community skills, agents & rules on Mi Skills
-  agents      Manage local & community custom agents (list, overlaps, inspect, diff, check, browse, submit, publish)
-  rules       Manage local & community rules (AGENTS.md, CLAUDE.md, .cursor/rules, copilot-instructions)
-  skills      Manage local & community skills (list, overlaps, inspect, diff, check, browse, submit, install, publish)
-  share       Preview or upload a strictly sanitized weekly rollup to the public community dashboard
-  auto        Opt-in background auto-sync scheduler (systemd, launchd, or cron) and quiet run cycle
-  update      Opt-in CLI version check, auto-update toggle, and safe self-upgrade helper
-  notify      Opt-in terminal, OSC 9, and desktop notifications + non-blocking shell hook
-  card        Print ready-to-paste GitHub README Markdown snippets for profile card, recap, and skill/agent badges
-  keys        Manage scoped personal API keys (\`mish_...\`) for custom app integrations
-  webhooks    Manage outbound HMAC-SHA256 webhooks on Mi Skills
-  mcp         Start a local zero-dependency MCP server over stdio JSON-RPC 2.0
-  login       Sign in with GitHub (device flow) to claim /u/<handle> & submit GitHub skill/agent repos
-  logout      Clear saved CLI credentials
-  status      Show detected harness CLIs, local log sources, mi.db enrichment, and skill/agent inventory
+Discovery & Management:
+  search [query]    Search & filter community/org skills, agents & rules (alias: \`browse\`)
+  browse [query]    Browse indexed community/org skills, agents & rules on Mi Skills
+  inspect <slug>    Inspect a local or remote skill, agent, or rule (with 4-layer security & telemetry)
+  install <target>  Install a skill, agent, or rule by catalog slug or GitHub owner/repo
+  list              List discovered local skills, agents, rules, and MCP servers
+  overlaps          Find overlapping or similar local skills, agents & rules
+  diff <a> <b>      Compare two local or remote skills, agents, or rules line-by-line
+  check <path>      Run the 4-layer security & secret scanner on a local file (+ sibling scripts)
+  publish <path>    Security-scan and publish/index a local skill, agent, or rule
+  submit <repo>     Submit a public GitHub repository (owner/repo) to be indexed
+  agents            Scoped subcommands for custom agents (search, list, inspect, install, publish, ...)
+  rules             Scoped subcommands for rule files (search, list, inspect, install, publish, ...)
+  skills            Scoped subcommands for skills (search, list, inspect, install, publish, ...)
+  claim             Discover, claim, or opt out indexed GitHub repos & items you own
+  orgs              List and sync private GitHub Organization workspaces
+
+Analytics & Sharing:
+  stats             Cross-harness local analytics (Claude, Codex, OpenCode, Antigravity, Pi, Cursor, Copilot + mi.db)
+  improve           Mine local sessions & PR reviews for AGENTS.md, permission, skill, agent & routing improvements
+  share             Sign & upload sanitized weekly rollups (backfills up to 12w by default, max 16w)
+  auto              Opt-in background auto-sync scheduler (systemd, launchd, or cron) and quiet run cycle
+  card              Print ready-to-paste GitHub README Markdown snippets (stack, compact, strip, badge, recap)
+
+Account & Utilities:
+  login             Sign in with GitHub (device flow) to claim /u/<handle>, share stats & submit repos
+  logout            Clear saved CLI credentials
+  whoami            Verify active credentials against the Mi Skills server
+  status            Show detected harnesses, local 30d logs, inventory, device key & auth state
+  config            View or update local CLI configuration (~/.config/mi-share/config.json)
+  keys              Manage scoped personal API keys (\`mish_...\`) for custom app integrations
+  webhooks          Manage outbound HMAC-SHA256 webhooks on Mi Skills
+  notify            Opt-in terminal, OSC 9, and desktop notifications + non-blocking shell hook
+  update            Opt-in CLI version check, auto-update toggle, and safe self-upgrade helper
+  mcp               Start a local zero-dependency MCP server over stdio JSON-RPC 2.0
 
 Run \`skills <command> --help\` for command-specific options.`
 
 const DIRECT_SKILLS_SUBCOMMANDS = new Set([
+  "search",
+  "browse",
   "list",
   "overlaps",
   "inspect",
   "diff",
   "check",
-  "browse",
   "submit",
   "install",
   "publish",
@@ -86,6 +103,12 @@ export async function runCli(argv: string[], cwd = process.cwd()): Promise<numbe
       return await runNotify(rest, { cwd })
     case "card":
       return runCard(rest, cwd)
+    case "claim":
+      return await runClaim(rest)
+    case "orgs":
+      return await runOrgs(rest)
+    case "config":
+      return runConfig(rest)
     case "keys":
       return await runKeys(rest)
     case "webhooks":
@@ -96,8 +119,10 @@ export async function runCli(argv: string[], cwd = process.cwd()): Promise<numbe
       return await runLogin(rest)
     case "logout":
       return runLogout()
+    case "whoami":
+      return await runWhoami(rest)
     case "status":
-      return runStatus(cwd)
+      return await runStatus(rest, cwd)
     default:
       console.error(`skills: unknown command "${cmd}". Run \`skills --help\`.`)
       return 2
@@ -112,7 +137,8 @@ export { runAuto } from "./auto"
 export { runUpdate } from "./update"
 export { runNotify } from "./notify"
 export { runCard } from "./card"
+export { runClaim, runOrgs, runConfig } from "./manage"
 export { runKeys } from "./keys"
 export { runWebhooks } from "./webhooks"
 export { runMcp, handleMcpMessage } from "./mcp"
-export { runLogin, runLogout } from "./auth"
+export { runLogin, runLogout, runWhoami } from "./auth"

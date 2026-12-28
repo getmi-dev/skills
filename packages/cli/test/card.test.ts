@@ -36,5 +36,24 @@ describe("mi-share card CLI command", () => {
   test("runCard validates --theme and returns 0 for --help", () => {
     expect(runCard(["--help"])).toBe(0)
     expect(runCard(["sem-dev", "--theme", "neon"])).toBe(2)
+    expect(runCard(["sem-dev", "--layout", "bogus"])).toBe(2)
+  })
+
+  test("formatCardSnippets supports compact/strip/badge layouts, style, surface options, and auto theme <picture>", () => {
+    const out = formatCardSnippets({
+      handle: "sem-dev",
+      server: "https://skills.getmi.dev",
+      theme: "auto",
+      layout: "badge",
+      style: "for-the-badge",
+      transparent: true,
+      noBorder: true,
+      weeks: 8,
+      linkedSkills: [{ slug: "python-pytest", name: "python-pytest", githubRepo: "acme/skills" }],
+    })
+    expect(out).toContain("<picture>")
+    expect(out).toContain('prefers-color-scheme: dark')
+    expect(out).toContain("layout=badge&style=for-the-badge&transparent=true&border=false")
+    expect(out).toContain("python-pytest.svg?theme=dark&style=for-the-badge")
   })
 })

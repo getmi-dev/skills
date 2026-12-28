@@ -172,10 +172,12 @@ function parseAntigravityTranscript(filePath: string, since: number): Normalized
   const turns: NormalizedTurn[] = []
   for (const t of pendingTurns) {
     if (t.startedAt < since) continue
-    const uncachedInput = Math.max(0, t.input - t.cacheRead)
+    const cacheSeparate = t.cacheRead > t.input
+    const uncachedInput = cacheSeparate ? t.input : t.input - t.cacheRead
+    const totalInput = cacheSeparate ? t.input + t.cacheRead : t.input
     const tokens = {
       ...emptyTokens(),
-      input: t.input,
+      input: totalInput,
       output: t.output,
       cacheRead: t.cacheRead,
       uncachedInput,

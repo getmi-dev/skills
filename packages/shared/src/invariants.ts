@@ -32,9 +32,13 @@ export const WEEK_MS = 7 * 24 * 60 * 60 * 1000 // 604,800,000 ms
 export const MAX_WEEKLY_AGENT_MS = WEEK_MS * 32 // 19,353,600,000 ms
 /** Generous wall-clock upper bound (7d * 100x safety envelope, still catches impossible forged values). */
 export const MAX_WEEKLY_WALL_MS = WEEK_MS * 100 // 60,480,000,000 ms
-export const QUARANTINE_MAX_WEEKLY_TURNS = 50_000
-export const QUARANTINE_MAX_WEEKLY_OUTPUT_TOKENS = 500_000_000
-export const QUARANTINE_MAX_WEEKLY_SKILL_INVOCATIONS = 2_000
+export const QUARANTINE_MAX_WEEKLY_TURNS = 10_000
+export const QUARANTINE_MAX_WEEKLY_SESSIONS = 2_500
+export const QUARANTINE_MAX_WEEKLY_TOOL_CALLS = 250_000
+export const QUARANTINE_MAX_WEEKLY_OUTPUT_TOKENS = 200_000_000
+export const QUARANTINE_MAX_WEEKLY_INPUT_TOKENS = 50_000_000_000
+export const QUARANTINE_MAX_WEEKLY_SKILL_INVOCATIONS = 1_000
+export const QUARANTINE_MAX_WEEKLY_COMMAND_COUNT = 25_000
 
 const ISO_WEEK_PARSE_RE = /^(\d{4})-W(\d{2})$/
 
@@ -152,18 +156,33 @@ export function validateStatsInvariants(
   if (turnsValid && sessionsValid && payload.turns > 0 && payload.sessions === 0) {
     addReject("TURNS_WITHOUT_SESSIONS", `Payload reports ${payload.turns} turns with 0 sessions.`, "sessions")
   }
+  if (turnsValid && sessionsValid && payload.turns > 0 && payload.sessions > payload.turns) {
+    addReject("SESSIONS_EXCEED_TURNS", `sessions (${payload.sessions}) cannot exceed turns (${payload.turns}).`, "sessions")
+  }
 
-  // 3. Usage buckets (non-negative finite checks + outputTokens accumulation + per-bucket diff bounds)
+  // 3. Usage buckets (non-negative finite checks + token/turn consistency + per-bucket diff bounds)
   let totalOutputTokens = 0
+  let totalInputTokens = 0
+  let totalUsageTurns = 0
   if (Array.isArray(payload.usage)) {
     payload.usage.forEach((u, idx) => {
       const p = `usage[${idx}]`
-      checkNonNegFinite(u.turns, `${p}.turns`, true)
-      checkNonNegFinite(u.inputTokens, `${p}.inputTokens`, true)
+      if (checkNonNegFinite(u.turns, `${p}.turns`, true)) {
+        totalUsageTurns += u.turns
+      }
+      const inOk = checkNonNegFinite(u.inputTokens, `${p}.inputTokens`, true)
+      if (inOk) totalInputTokens += u.inputTokens
       if (checkNonNegFinite(u.outputTokens, `${p}.outputTokens`, true)) {
         totalOutputTokens += u.outputTokens
       }
-      checkNonNegFinite(u.cacheReadTokens, `${p}.cacheReadTokens`, false)
+      const cacheReadOk = checkNonNegFinite(u.cacheReadTokens, `${p}.cacheReadTokens`, false)
+      if (inOk && cacheReadOk && u.inputTokens > 0 && u.cacheReadTokens! > u.inputTokens * 1.1) {
+        addReject(
+          "CACHE_READ_EXCEEDS_INPUT",
+          `${p}.cacheReadTokens (${u.cacheReadTokens}) exceeds inputTokens (${u.inputTokens}).`,
+          `${p}.cacheReadTokens`,
+        )
+      }
       checkNonNegFinite(u.cacheWriteTokens, `${p}.cacheWriteTokens`, false)
       checkNonNegFinite(u.reasoningTokens, `${p}.reasoningTokens`, false)
       checkNonNegFinite(u.costUsd, `${p}.costUsd`, false)
@@ -179,6 +198,13 @@ export function validateStatsInvariants(
         )
       }
     })
+  }
+  if (turnsValid && payload.turns > 0 && totalUsageTurns > Math.max(payload.turns * 2, payload.turns + 100)) {
+    addReject(
+      "USAGE_TURNS_EXCEED_TOTAL",
+      `Sum of usage[].turns (${totalUsageTurns}) is inconsistent with top-level turns (${payload.turns}).`,
+      "usage",
+    )
   }
 
   // 4. Quality metrics & physical ratios
@@ -244,43 +270,113 @@ export function validateStatsInvariants(
     checkNonNegFinite(payload.time.loopingTurns, "time.loopingTurns", true)
   }
 
+  let totalToolCalls = 0
+  let maxCommandCount = 0
   if (payload.tools && typeof payload.tools === "object") {
-    checkNonNegFinite(payload.tools.totalCalls, "tools.totalCalls", true)
-    checkNonNegFinite(payload.tools.totalErrors, "tools.totalErrors", true)
+    const callsOk = checkNonNegFinite(payload.tools.totalCalls, "tools.totalCalls", true)
+    const errorsOk = checkNonNegFinite(payload.tools.totalErrors, "tools.totalErrors", true)
+    if (callsOk) totalToolCalls = payload.tools.totalCalls
+    if (callsOk && errorsOk && payload.tools.totalErrors > payload.tools.totalCalls) {
+      addReject(
+        "TOOL_ERRORS_EXCEED_CALLS",
+        `tools.totalErrors (${payload.tools.totalErrors}) cannot exceed tools.totalCalls (${payload.tools.totalCalls}).`,
+        "tools.totalErrors",
+      )
+    }
     if (Array.isArray(payload.tools.topTools)) {
       payload.tools.topTools.forEach((t, idx) => {
-        checkNonNegFinite(t.calls, `tools.topTools[${idx}].calls`, true)
-        checkNonNegFinite(t.errors, `tools.topTools[${idx}].errors`, true)
+        const cOk = checkNonNegFinite(t.calls, `tools.topTools[${idx}].calls`, true)
+        const eOk = checkNonNegFinite(t.errors, `tools.topTools[${idx}].errors`, true)
         checkNonNegFinite(t.sessions, `tools.topTools[${idx}].sessions`, true)
+        if (cOk && eOk && t.errors > t.calls) {
+          addReject(
+            "TOOL_ERRORS_EXCEED_CALLS",
+            `tools.topTools[${idx}].errors (${t.errors}) cannot exceed calls (${t.calls}).`,
+            `tools.topTools[${idx}].errors`,
+          )
+        }
+        if (cOk && callsOk && t.calls > payload.tools.totalCalls) {
+          addReject(
+            "TOOL_BUCKET_EXCEEDS_TOTAL",
+            `tools.topTools[${idx}].calls (${t.calls}) cannot exceed tools.totalCalls (${payload.tools.totalCalls}).`,
+            `tools.topTools[${idx}].calls`,
+          )
+        }
       })
     }
     if (Array.isArray(payload.tools.mcpServers)) {
       payload.tools.mcpServers.forEach((m, idx) => {
-        checkNonNegFinite(m.calls, `tools.mcpServers[${idx}].calls`, true)
-        checkNonNegFinite(m.errors, `tools.mcpServers[${idx}].errors`, true)
+        const cOk = checkNonNegFinite(m.calls, `tools.mcpServers[${idx}].calls`, true)
+        const eOk = checkNonNegFinite(m.errors, `tools.mcpServers[${idx}].errors`, true)
         checkNonNegFinite(m.tools, `tools.mcpServers[${idx}].tools`, true)
         checkNonNegFinite(m.sessions, `tools.mcpServers[${idx}].sessions`, true)
+        if (cOk && eOk && m.errors > m.calls) {
+          addReject(
+            "TOOL_ERRORS_EXCEED_CALLS",
+            `tools.mcpServers[${idx}].errors (${m.errors}) cannot exceed calls (${m.calls}).`,
+            `tools.mcpServers[${idx}].errors`,
+          )
+        }
+        if (cOk && callsOk && m.calls > payload.tools.totalCalls) {
+          addReject(
+            "TOOL_BUCKET_EXCEEDS_TOTAL",
+            `tools.mcpServers[${idx}].calls (${m.calls}) cannot exceed tools.totalCalls (${payload.tools.totalCalls}).`,
+            `tools.mcpServers[${idx}].calls`,
+          )
+        }
       })
     }
+    const maxPlausibleCmd = Math.max(totalToolCalls * 2, (turnsValid ? payload.turns : 0) * 100, 1_000)
     if (Array.isArray(payload.tools.topBashPrefixes)) {
       payload.tools.topBashPrefixes.forEach((b, idx) => {
-        checkNonNegFinite(b.count, `tools.topBashPrefixes[${idx}].count`, true)
+        const cntOk = checkNonNegFinite(b.count, `tools.topBashPrefixes[${idx}].count`, true)
         checkNonNegFinite(b.sessions, `tools.topBashPrefixes[${idx}].sessions`, true)
+        if (cntOk) {
+          if (b.count > maxCommandCount) maxCommandCount = b.count
+          if (b.count > maxPlausibleCmd) {
+            addReject(
+              "COMMAND_COUNT_EXCEEDS_BOUND",
+              `tools.topBashPrefixes[${idx}].count (${b.count}) exceeds plausible bound (${maxPlausibleCmd}).`,
+              `tools.topBashPrefixes[${idx}].count`,
+            )
+          }
+        }
       })
     }
   }
 
   if (payload.friction && typeof payload.friction === "object") {
+    const maxPlausibleCmd = Math.max(totalToolCalls * 2, (turnsValid ? payload.turns : 0) * 100, 1_000)
     if (Array.isArray(payload.friction.denied)) {
       payload.friction.denied.forEach((d, idx) => {
-        checkNonNegFinite(d.count, `friction.denied[${idx}].count`, true)
+        const cntOk = checkNonNegFinite(d.count, `friction.denied[${idx}].count`, true)
         checkNonNegFinite(d.sessions, `friction.denied[${idx}].sessions`, true)
+        if (cntOk) {
+          if (d.count > maxCommandCount) maxCommandCount = d.count
+          if (d.count > maxPlausibleCmd) {
+            addReject(
+              "COMMAND_COUNT_EXCEEDS_BOUND",
+              `friction.denied[${idx}].count (${d.count}) exceeds plausible bound (${maxPlausibleCmd}).`,
+              `friction.denied[${idx}].count`,
+            )
+          }
+        }
       })
     }
     if (Array.isArray(payload.friction.failedCommands)) {
       payload.friction.failedCommands.forEach((fc, idx) => {
-        checkNonNegFinite(fc.count, `friction.failedCommands[${idx}].count`, true)
+        const cntOk = checkNonNegFinite(fc.count, `friction.failedCommands[${idx}].count`, true)
         checkNonNegFinite(fc.sessions, `friction.failedCommands[${idx}].sessions`, true)
+        if (cntOk) {
+          if (fc.count > maxCommandCount) maxCommandCount = fc.count
+          if (fc.count > maxPlausibleCmd) {
+            addReject(
+              "COMMAND_COUNT_EXCEEDS_BOUND",
+              `friction.failedCommands[${idx}].count (${fc.count}) exceeds plausible bound (${maxPlausibleCmd}).`,
+              `friction.failedCommands[${idx}].count`,
+            )
+          }
+        }
       })
     }
   }
@@ -347,11 +443,46 @@ export function validateStatsInvariants(
     )
   }
 
+  if (sessionsValid && payload.sessions > QUARANTINE_MAX_WEEKLY_SESSIONS) {
+    addQuarantine(
+      "EXTREME_SESSIONS_VOLUME",
+      `Weekly sessions (${payload.sessions}) exceeds outlier threshold (${QUARANTINE_MAX_WEEKLY_SESSIONS}).`,
+      "sessions",
+    )
+  }
+
+  if (
+    totalToolCalls > QUARANTINE_MAX_WEEKLY_TOOL_CALLS ||
+    (turnsValid && payload.turns > 0 && totalToolCalls > 5_000 && totalToolCalls > payload.turns * 200)
+  ) {
+    addQuarantine(
+      "EXTREME_TOOL_CALLS_VOLUME",
+      `Weekly tool calls (${totalToolCalls}) exceeds outlier threshold (${QUARANTINE_MAX_WEEKLY_TOOL_CALLS} or 200x turns).`,
+      "tools.totalCalls",
+    )
+  }
+
   if (totalOutputTokens > QUARANTINE_MAX_WEEKLY_OUTPUT_TOKENS) {
     addQuarantine(
       "EXTREME_OUTPUT_TOKENS",
       `Weekly outputTokens (${totalOutputTokens}) exceeds outlier threshold (${QUARANTINE_MAX_WEEKLY_OUTPUT_TOKENS}).`,
       "usage",
+    )
+  }
+
+  if (totalInputTokens > QUARANTINE_MAX_WEEKLY_INPUT_TOKENS) {
+    addQuarantine(
+      "EXTREME_INPUT_TOKENS",
+      `Weekly inputTokens (${totalInputTokens}) exceeds outlier threshold (${QUARANTINE_MAX_WEEKLY_INPUT_TOKENS}).`,
+      "usage",
+    )
+  }
+
+  if (maxCommandCount > QUARANTINE_MAX_WEEKLY_COMMAND_COUNT) {
+    addQuarantine(
+      "EXTREME_COMMAND_VOLUME",
+      `Weekly command count (${maxCommandCount}) exceeds outlier threshold (${QUARANTINE_MAX_WEEKLY_COMMAND_COUNT}).`,
+      "friction",
     )
   }
 
