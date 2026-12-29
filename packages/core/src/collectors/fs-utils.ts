@@ -7,15 +7,6 @@ export function defaultHomeDir(override?: string): string {
   return override ?? os.homedir()
 }
 
-export function defaultMiDataDir(homeDir: string, override?: string): string {
-  if (override) return override
-  const xdg = process.env.XDG_DATA_HOME
-  if (xdg && !override && homeDir === os.homedir()) {
-    return path.join(xdg, "mi")
-  }
-  return path.join(homeDir, ".local", "share", "mi")
-}
-
 export function defaultOpenCodeDataDir(homeDir: string): string {
   const xdg = process.env.XDG_DATA_HOME
   if (xdg && homeDir === os.homedir()) {

@@ -63,7 +63,6 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
       properties: {
         period: { type: "string", description: "Time window such as '7d', '30d', '4w', or 'all' (default: '30d')." },
         directory: { type: "string", description: "Optional project directory filter." },
-        includeMi: { type: "boolean", description: "Include local mi.db enrichment if present (default: true)." },
       },
       additionalProperties: false,
     },
@@ -82,7 +81,6 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
           enum: ["project", "developer"],
           description: "Target scope for proposals (default: 'project').",
         },
-        includeMi: { type: "boolean", description: "Include local mi.db enrichment if present (default: true)." },
       },
       additionalProperties: false,
     },
@@ -160,13 +158,10 @@ async function callStatsSummary(args: Record<string, unknown>, ctx: McpContext) 
     typeof args.directory === "string" && args.directory.trim()
       ? path.resolve(ctx.cwd ?? process.cwd(), args.directory.trim())
       : undefined
-  const includeMi = typeof args.includeMi === "boolean" ? args.includeMi : true
-
   const stats = readStats({
     ...(since !== undefined ? { since } : {}),
     ...(directory ? { directory } : {}),
     ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}),
-    includeMi,
     checkDiffKept: false,
   })
 
@@ -206,7 +201,6 @@ async function callImproveMine(args: Record<string, unknown>, ctx: McpContext) {
       ? path.resolve(ctx.cwd ?? process.cwd(), args.directory.trim())
       : ctx.cwd ?? process.cwd()
   const scope = args.scope === "developer" ? "developer" : "project"
-  const includeMi = typeof args.includeMi === "boolean" ? args.includeMi : true
 
   const report = await readImprove({
     ...(since !== undefined ? { since } : {}),
@@ -214,7 +208,6 @@ async function callImproveMine(args: Record<string, unknown>, ctx: McpContext) {
     baseDir,
     scope,
     ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}),
-    includeMi,
     includePr: false,
     checkDiffKept: false,
     ai: false,

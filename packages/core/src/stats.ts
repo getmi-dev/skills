@@ -1330,7 +1330,7 @@ function renderHeader(f: Formatter, stats: Stats): boolean {
     const srcText = activeSources
       .map((s) => `${s.source} (${s.sessions}${s.skippedDuplicates ? `, ${s.skippedDuplicates} deduped` : ""})`)
       .join(", ")
-    f.out.push(`Sources: ${srcText}${stats.hasMiEnrichment ? " · mi.db enriched" : ""}.`)
+    f.out.push(`Sources: ${srcText}.`)
   }
   if (stats.turns === 0) {
     f.out.push("", "No agent turns in this period.")

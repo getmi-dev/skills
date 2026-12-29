@@ -40,7 +40,7 @@ Discovery & Management:
 
 Analytics & Sharing:
   try               One-shot scan & upload to open a live community comparison and insights page
-  stats             Cross-harness local analytics (Claude, Codex, OpenCode, Antigravity, Pi, Cursor, Copilot + mi.db)
+  stats             Cross-harness local analytics (Claude, Codex, OpenCode, Antigravity, Pi, Cursor, Copilot)
   improve           Mine local sessions & PR reviews for AGENTS.md, permission, skill, agent & routing improvements
   share             Sign & upload sanitized weekly rollups (backfills up to 12w by default, max 16w)
   auto              Opt-in background auto-sync scheduler (systemd, launchd, or cron) and quiet run cycle

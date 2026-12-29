@@ -19,8 +19,8 @@ afterEach(() => {
   }
 })
 
-describe("Wave 1 harness collectors + mi.db deduplication", () => {
-  test("collects Claude, Codex, OpenCode, Antigravity, Pi, Copilot, Cursor and deduplicates mi.db", () => {
+describe("Wave 1 native harness collectors", () => {
+  test("collects Claude, Codex, OpenCode, Antigravity, Pi, Copilot, Cursor directly and ignores mi.db", () => {
     const home = makeTempHome()
     const now = Date.now()
     const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString()
@@ -251,15 +251,15 @@ describe("Wave 1 harness collectors + mi.db deduplication", () => {
     )
     miDb.close()
 
-    const dataset = collectAllHarnesses({ homeDir: home, miDataDir: miDir })
-    expect(dataset.hasMiEnrichment).toBe(true)
-    expect(dataset.undoEvents).toHaveLength(1)
+    const dataset = collectAllHarnesses({ homeDir: home })
+    expect(dataset.hasMiEnrichment).toBe(false)
+    expect(dataset.undoEvents).toHaveLength(0)
 
     const bySource = new Map(dataset.sources.map((s) => [s.source, s]))
-    expect(bySource.get("mi")?.sessions).toBe(1)
-    // Claude had 2 files on disk, 1 owned by mi.db -> 1 kept + 1 deduped!
-    expect(bySource.get("claude")?.sessions).toBe(1)
-    expect(bySource.get("claude")?.skippedDuplicates).toBe(1)
+    expect(bySource.has("mi")).toBe(false)
+    // Both Claude files are collected directly without mi.db claiming either one.
+    expect(bySource.get("claude")?.sessions).toBe(2)
+    expect(bySource.get("claude")?.skippedDuplicates).toBe(0)
     expect(bySource.get("codex")?.sessions).toBe(1)
     expect(bySource.get("opencode")?.sessions).toBe(1)
     expect(bySource.get("antigravity")?.sessions).toBe(1)
@@ -267,10 +267,5 @@ describe("Wave 1 harness collectors + mi.db deduplication", () => {
     expect(bySource.get("copilot")?.sessions).toBe(1)
     expect(bySource.get("cursor")?.sessions).toBe(1)
     expect(dataset.sessions).toHaveLength(8)
-
-    // Without mi.db, both Claude files are collected!
-    const standalone = collectAllHarnesses({ homeDir: home, includeMi: false })
-    expect(standalone.hasMiEnrichment).toBe(false)
-    expect(standalone.sources.find((s) => s.source === "claude")?.sessions).toBe(2)
   })
 })

@@ -63,7 +63,7 @@ Options:
 
 export const STATUS_HELP = `skills status [options]
 
-Show detected harness CLIs, local 30-day log sources, mi.db enrichment, local skill/agent/rule
+Show detected harness CLIs, local 30-day log sources, local skill/agent/rule
 inventory, device signing key, and authentication state.
 
 Options:
@@ -762,12 +762,10 @@ export async function runStatus(
     console.log(`  Server check: ${remoteLine}`)
   }
   console.log(`  Harnesses:    ${clis.length ? clis.map((c) => c.id).join(", ") : "none detected on PATH"}`)
-  console.log(`  mi.db enrich: ${dataset.hasMiEnrichment ? "active" : "not found (running pure native collectors)"}`)
   console.log("\n30-DAY LOCAL LOG SOURCES")
   for (const s of dataset.sources) {
-    const dedup = s.skippedDuplicates ? ` (${s.skippedDuplicates} deduped via mi.db)` : ""
     const err = s.error ? ` [error: ${s.error}]` : ""
-    console.log(`  ${s.source.padEnd(14)} ${String(s.sessions).padStart(5)} sessions  ${String(s.turns).padStart(6)} turns${dedup}${err}`)
+    console.log(`  ${s.source.padEnd(14)} ${String(s.sessions).padStart(5)} sessions  ${String(s.turns).padStart(6)} turns${err}`)
   }
   console.log(
     `\nLOCAL INVENTORY\n  ${inventory.skills.length} skills (${inventory.skills.filter((s) => s.githubRepo).length} linked to GitHub) · ${inventory.agents.length} agents · ${inventory.rules.length} rule files · ${inventory.mcpServers.length} MCP servers · ${inventory.overlaps.length + inventory.agentOverlaps.length + inventory.ruleOverlaps.length} overlap(s)`,

@@ -520,7 +520,7 @@ describe("mi-share notify & stats offline banner", () => {
     }) as typeof process.stdout.write
     try {
       let fetchCalled = false
-      const code = await runStats(["--no-mi", "--no-diff-kept", "--format", "text"], home, {
+      const code = await runStats(["--no-diff-kept", "--format", "text"], home, {
         homeDir: home,
         currentVersion: "0.1.0",
         fetchFn: async () => {
@@ -535,7 +535,7 @@ describe("mi-share notify & stats offline banner", () => {
 
       // JSON format must stay valid JSON with no banner appended
       captured = ""
-      const jsonCode = await runStats(["--no-mi", "--no-diff-kept", "--format", "json"], home, {
+      const jsonCode = await runStats(["--no-diff-kept", "--format", "json"], home, {
         homeDir: home,
         currentVersion: "0.1.0",
       })

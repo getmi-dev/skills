@@ -40,7 +40,6 @@ Options:
       --pr                     Also mine human review comments from recent merged PRs via \`gh\`
       --scope <scope>          project | developer (default: project)
       --sources <list>         Comma-separated sources (${ALL_COLLECTOR_SOURCES.join(",")})
-      --no-mi                  Ignore mi.db enrichment
       --compare                Augment proposals with community skill upgrade & model-fit benchmarks
       --server <url>           Override Skills server URL for --compare
       --format <format>        text | md | json (default: text)
@@ -99,7 +98,6 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
     scope,
     ...(sources?.length ? { sources } : {}),
     ...(options.homeDir ? { homeDir: options.homeDir } : {}),
-    includeMi: !values["no-mi"],
     includePr: values.pr,
     includeApplied: Boolean(values.apply),
     ai: values.ai,
@@ -120,7 +118,6 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
         ...(directory ? { directory } : {}),
         ...(sources?.length ? { sources } : {}),
         ...(options.homeDir ? { homeDir: options.homeDir } : {}),
-        includeMi: !values["no-mi"],
       })
       const inventory = discoverLocalSkills({
         directory: baseDir,
@@ -218,7 +215,6 @@ function parseImprove(argv: string[]) {
       project: { type: "boolean", default: false },
       pr: { type: "boolean", default: false },
       sources: { type: "string" },
-      "no-mi": { type: "boolean", default: false },
       compare: { type: "boolean", default: false },
       server: { type: "string" },
       apply: { type: "string" },

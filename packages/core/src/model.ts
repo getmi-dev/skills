@@ -42,7 +42,7 @@ export interface NormalizedTurn {
   readonly agent: string
   readonly outcome: TurnOutcome
   readonly tools: ReadonlyArray<NormalizedToolCall>
-  /** Files modified in this turn (from mi.db snapshots or edit/write tool calls). */
+  /** Files modified in this turn (extracted from edit/write tool calls). */
   readonly editedFiles: ReadonlyArray<string>
   readonly tokens: NormalizedTokenUsage
   readonly costUsd: number
@@ -128,12 +128,8 @@ export interface CollectOptions {
   readonly directory?: string
   /** Override home directory (useful for tests). */
   readonly homeDir?: string
-  /** Override Mi data directory (defaults to ~/.local/share/mi or XDG_DATA_HOME/mi). */
-  readonly miDataDir?: string
   /** Limit collection to specific sources (e.g. ["claude", "codex"]). */
   readonly sources?: ReadonlyArray<string>
-  /** Set false to disable mi.db enrichment even when present. */
-  readonly includeMi?: boolean
 }
 
 export interface CollectorOutput {
