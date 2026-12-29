@@ -66,6 +66,8 @@ export interface UsageBucket {
   readonly outputTokens: number
   readonly cacheReadTokens?: number
   readonly cacheWriteTokens?: number
+  /** Total prompt input tokens across cache-reporting turns only (prevents dilution from turns without cache breakdown). */
+  readonly cacheInputTokens?: number
   readonly reasoningTokens?: number
   readonly costUsd?: number
   readonly undoneTurns?: number

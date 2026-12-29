@@ -251,4 +251,79 @@ describe("stats, improve, skills, and sanitized upload preview", () => {
     const stats = computeStats(dataset, { checkDiffKept: false })
     expect(stats.friction.denied).toEqual([{ key: "rm -rf /tmp/x", count: 1, sessions: 1 }])
   })
+
+  test("upload payload emits cacheInputTokens scoped to cache-reporting sessions so partial-cache models are not diluted", () => {
+    const now = Date.now()
+    const dataset: CollectorDataset = {
+      sessions: [
+        {
+          id: "antigravity:no-cache",
+          source: "antigravity",
+          nativeId: "no-cache",
+          directory: "/tmp/demo",
+          harness: "antigravity",
+          model: "gemini-4-neon-high",
+          createdAt: now - 10_000,
+          updatedAt: now - 8_000,
+          turns: [
+            {
+              sessionId: "antigravity:no-cache",
+              startedAt: now - 10_000,
+              endedAt: now - 8_000,
+              harness: "antigravity",
+              model: "gemini-4-neon-high",
+              agent: "build",
+              outcome: "succeeded",
+              tools: [],
+              editedFiles: [],
+              tokens: { ...emptyTokens(), input: 900_000, output: 1_000, uncachedInput: 900_000 },
+              costUsd: 0,
+              costEstimated: true,
+              cacheEstimated: false,
+            },
+          ],
+        },
+        {
+          id: "antigravity:with-cache",
+          source: "antigravity",
+          nativeId: "with-cache",
+          directory: "/tmp/demo",
+          harness: "antigravity",
+          model: "gemini-4-neon-high",
+          createdAt: now - 6_000,
+          updatedAt: now - 4_000,
+          turns: [
+            {
+              sessionId: "antigravity:with-cache",
+              startedAt: now - 6_000,
+              endedAt: now - 4_000,
+              harness: "antigravity",
+              model: "gemini-4-neon-high",
+              agent: "build",
+              outcome: "succeeded",
+              tools: [],
+              editedFiles: [],
+              tokens: { ...emptyTokens(), input: 100_000, output: 1_000, cacheRead: 95_000, uncachedInput: 5_000 },
+              costUsd: 0,
+              costEstimated: true,
+              cacheEstimated: false,
+            },
+          ],
+        },
+      ],
+      lostTurns: [],
+      undoEvents: [],
+      sources: [{ source: "antigravity", sessions: 2, turns: 2, skippedDuplicates: 0 }],
+      hasMiEnrichment: false,
+    }
+
+    const stats = computeStats(dataset, { checkDiffKept: false })
+    const { payload, invariants } = buildUploadPayload(stats, undefined, { mode: "anonymous" })
+    expect(invariants.action).toBe("accept")
+    expect(payload.usage[0]).toMatchObject({
+      inputTokens: 1_000_000,
+      cacheReadTokens: 95_000,
+      cacheInputTokens: 100_000,
+    })
+  })
 })
