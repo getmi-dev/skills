@@ -111,6 +111,8 @@ export interface SkillUsageSignal {
   readonly githubRepo?: string
   /** Path inside the GitHub repo (e.g. "skills/python-pytest/SKILL.md") */
   readonly githubPath?: string
+  /** Optional 64-char SHA-256 hex of normalizeContentForHash(SKILL.md) for unambiguous local-skill matching. */
+  readonly contentHash?: string
   readonly kind: CatalogItemKind
   readonly invocations: number
   readonly sessions: number

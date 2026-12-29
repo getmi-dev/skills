@@ -116,6 +116,7 @@ describe("@mi-share/shared", () => {
       deviceId: "a1b2c3d4e5f60718",
       machineLabel: "linux-desktop",
       mode: "attributed",
+      skills: [{ slug: "pytest", kind: "skill", contentHash: "a".repeat(64), invocations: 1, sessions: 1, harnesses: ["codex"] }],
     })
     expect(validScan.ok).toBe(true)
     expect(validScan.findings).toHaveLength(0)
@@ -127,11 +128,13 @@ describe("@mi-share/shared", () => {
       deviceId: "alice@example.com",
       machineLabel: "/home/alice/work",
       mode: "attributed",
+      skills: [{ slug: "pytest", kind: "skill", contentHash: "not-a-sha256", invocations: 1, sessions: 1, harnesses: ["codex"] }],
     })
     expect(invalidScan.ok).toBe(false)
     const codes = invalidScan.findings.map((f) => f.code)
     expect(codes).toContain("invalid_device_id")
     expect(codes).toContain("invalid_machine_label")
+    expect(codes).toContain("invalid_skill_content_hash")
     expect(codes).toContain("pii_email")
     expect(codes).toContain("pii_home_path")
   })

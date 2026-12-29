@@ -177,6 +177,8 @@ describe("stats, improve, skills, and sanitized upload preview", () => {
     expect(scanIngestPayload(payload).ok).toBe(true)
     expect(payload.usage.every((u) => u.costUsd === undefined)).toBe(true)
     expect(payload.skills[0]?.githubRepo).toBe("acme/agent-skills")
+    expect(payload.skills[0]?.contentHash).toMatch(/^[0-9a-f]{64}$/)
+    expect(inventory.bySlug.get("pytest-guide")?.normalizedContentHash).toMatch(/^[0-9a-f]{64}$/)
     // Ensure local home path never leaks into payload JSON
     expect(JSON.stringify(payload)).not.toContain(home)
 
