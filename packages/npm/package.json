@@ -9,7 +9,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/getmi-dev/skills.git",
+    "url": "git+https://github.com/getmi-dev/skills.git",
     "directory": "packages/npm"
   },
   "homepage": "https://skills.getmi.dev",
@@ -26,8 +26,8 @@
     "mi-skills"
   ],
   "bin": {
-    "skills": "./bin/skills.mjs",
-    "mi-skills": "./bin/skills.mjs"
+    "skills": "bin/skills.mjs",
+    "mi-skills": "bin/skills.mjs"
   },
   "files": [
     "bin",
