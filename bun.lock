@@ -11,7 +11,7 @@
     },
     "packages/cli": {
       "name": "@mi-share/cli",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "bin": {
         "skills": "./src/main.ts",
         "mi-skills": "./src/main.ts",
@@ -24,7 +24,7 @@
     },
     "packages/core": {
       "name": "@mi-share/core",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "dependencies": {
         "@mi-share/shared": "workspace:*",
         "ini": "^7.0.0",
@@ -35,7 +35,7 @@
     },
     "packages/npm": {
       "name": "@getmi/skills",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "bin": {
         "skills": "bin/skills.mjs",
         "mi-skills": "bin/skills.mjs",
@@ -43,7 +43,7 @@
     },
     "packages/shared": {
       "name": "@mi-share/shared",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "dependencies": {
         "canonicalize": "^5.1.0",
         "diff": "^10.0.1",
