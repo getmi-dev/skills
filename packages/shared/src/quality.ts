@@ -1,5 +1,5 @@
 // Deterministic index-time repo quality gates, static quality scoring (0-100),
-// and telemetry confidence helpers for Mi Skills (GitHub-only, extensible for later Git providers).
+// and telemetry confidence helpers for Skills (GitHub-only, extensible for later Git providers).
 import type {
   ClaimStatus,
   SecurityStatus,

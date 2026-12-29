@@ -1,7 +1,29 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import type { Stats } from "@mi-share/core"
 import { scanIngestPayload } from "@mi-share/shared"
+import { loadConfig, saveConfig } from "../src/config"
 import { buildCompareSnapshotRequest, runTry } from "../src/try"
+
+const tempDirs: string[] = []
+afterEach(() => {
+  while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true })
+})
+
+const EMPTY_INVENTORY = {
+  skills: [],
+  agents: [],
+  rules: [],
+  mcpServers: [],
+  bySlug: new Map(),
+  agentsBySlug: new Map(),
+  rulesBySlug: new Map(),
+  overlaps: [],
+  agentOverlaps: [],
+  ruleOverlaps: [],
+}
 
 function makeSampleStats(): Stats {
   const now = Date.now()
@@ -163,18 +185,7 @@ describe("skills try command", () => {
     const code = await runTry(["--server", "https://skills.getmi.dev"], process.cwd(), {
       fetchFn: fetchMock,
       statsOverride: makeSampleStats(),
-      inventoryOverride: {
-        skills: [],
-        agents: [],
-        rules: [],
-        mcpServers: [],
-        bySlug: new Map(),
-        agentsBySlug: new Map(),
-        rulesBySlug: new Map(),
-        overlaps: [],
-        agentOverlaps: [],
-        ruleOverlaps: [],
-      },
+      inventoryOverride: EMPTY_INVENTORY,
       openUrlFn: (url) => {
         openedUrl = url
       },
@@ -183,5 +194,35 @@ describe("skills try command", () => {
     expect(code).toBe(0)
     expect(postedUrl).toBe("https://skills.getmi.dev/api/v1/compare/snapshots")
     expect(openedUrl).toBe("https://skills.getmi.dev/compare/abc123def456")
+  })
+
+  test("hints at reset-server when failing to reach a non-default configured server", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "skills-try-test-"))
+    tempDirs.push(home)
+    const cfg = loadConfig(home)
+    saveConfig({ ...cfg, server: "http://127.0.0.1:8799" }, home)
+
+    const errors: string[] = []
+    const origError = console.error
+    console.error = (...args: unknown[]) => {
+      errors.push(args.map(String).join(" "))
+    }
+    try {
+      const code = await runTry([], process.cwd(), {
+        homeDir: home,
+        fetchFn: (async () => {
+          throw new Error("ECONNREFUSED")
+        }) as unknown as typeof fetch,
+        statsOverride: makeSampleStats(),
+        inventoryOverride: EMPTY_INVENTORY,
+      })
+      expect(code).toBe(1)
+    } finally {
+      console.error = origError
+    }
+
+    const combined = errors.join("\n")
+    expect(combined).toContain("Could not reach Skills at http://127.0.0.1:8799: ECONNREFUSED")
+    expect(combined).toContain("skills config reset-server")
   })
 })

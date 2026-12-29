@@ -18,7 +18,7 @@ import {
   type StatsTab,
 } from "@mi-share/core"
 import pkg from "../package.json"
-import { loadConfig } from "./config"
+import { loadConfig, resolveServerUrl } from "./config"
 import { collectOfflineNotices, formatTerminalNotices } from "./notify"
 
 const FORMATS = ["text", "md", "json"] as const
@@ -40,7 +40,7 @@ Options:
       --no-mi               Ignore mi.db enrichment (pure native harness logs)
       --no-diff-kept        Skip git diff-kept checks
       --compare             Compare local stats against community benchmarks (GET /api/v1/benchmarks)
-      --server <url>        Override Mi Skills server URL for --compare
+      --server <url>        Override Skills server URL for --compare
       --upload-preview      Print the exact sanitized public upload payload (sends nothing)
       --attributed          Preview upload in attributed (/u/<handle>) mode
       --anonymous           Preview upload in anonymous aggregate-only mode
@@ -172,7 +172,7 @@ export async function runStats(argv: string[], cwd = process.cwd(), options: Cli
 
   if (values.compare) {
     const cfg = loadConfig(options.homeDir)
-    const server = values.server ?? cfg.server
+    const server = resolveServerUrl(cfg, values.server)
     const weeks = weeksFromSince(since, stats.until)
     const fetched = await fetchCommunityBenchmarks(server, weeks, options.fetchFn ?? fetch)
     if (fetched.ok) {

@@ -8,11 +8,11 @@ import {
   type WebhookSubscriptionEvent,
   type WebhookSummary,
 } from "@mi-share/shared"
-import { loadAuth, loadConfig } from "./config"
+import { loadAuth, loadConfig, resolveServerUrl } from "./config"
 
 export const WEBHOOKS_HELP = `mi-share webhooks <subcommand> [options]
 
-Manage outbound HMAC-SHA256 webhooks on Mi Skills.
+Manage outbound HMAC-SHA256 webhooks on Skills.
 
 Subcommands:
   create --url <url> [--events <csv>]   Register a webhook (signing secret shown once)
@@ -23,7 +23,7 @@ Subcommands:
 Options:
       --url <url>          Target HTTPS URL (or http://localhost / http://127.0.0.1 for local dev)
       --events <list>      Comma-separated events (${WEBHOOK_SUBSCRIPTION_EVENTS.join(",")})
-      --server <url>       Override Mi Skills server URL
+      --server <url>       Override Skills server URL
       --format <fmt>       text | json (default: text)
   -h, --help               Show this help`
 
@@ -99,7 +99,7 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
   const cfg = loadConfig(options.homeDir)
   const auth = loadAuth(options.homeDir)
   const token = auth.accessToken ?? process.env.MI_SKILLS_API_KEY ?? process.env.MI_HUB_API_KEY
-  const server = (values.server ?? cfg.server).replace(/\/$/, "")
+  const server = resolveServerUrl(cfg, values.server)
   const fetchFn = options.fetchFn ?? fetch
 
   if (!token) {

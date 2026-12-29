@@ -1,7 +1,7 @@
 // CLI RFC 8628 device-flow authentication (`skills login` / `skills logout` / `skills whoami`) powered by Better Auth.
 import { spawn } from "node:child_process"
 import { parseArgs } from "node:util"
-import { loadAuth, loadConfig, resolveAuthToken, saveAuth, saveConfig } from "./config"
+import { loadAuth, loadConfig, resolveAuthToken, resolveServerUrl, saveAuth, saveConfig } from "./config"
 
 export const LOGIN_HELP = `skills login [options]
 
@@ -9,7 +9,7 @@ Sign in with GitHub via browser device flow to claim your /u/<handle> profile,
 submit GitHub skill repos, and share stats.
 
 Options:
-      --server <url>   Target Mi Skills server (also saves as default server)
+      --server <url>   Target Skills server (also saves as default server)
       --no-open        Print the verification URL without opening a browser
   -h, --help           Show this help`
 
@@ -60,7 +60,7 @@ export async function runLogin(argv: string[], options: LoginOptions = {}): Prom
   }
 
   const cfg = loadConfig(options.homeDir)
-  const server = (values.server ?? cfg.server).replace(/\/$/, "")
+  const server = resolveServerUrl(cfg, values.server)
   if (values.server) saveConfig({ ...cfg, server }, options.homeDir)
   const fetchFn = options.fetchFn ?? fetch
   const sleepFn = options.sleepFn ?? ((ms: number) => Bun.sleep(ms))
@@ -217,13 +217,13 @@ export async function runWhoami(
     return 2
   }
   if (values.help) {
-    console.log("skills whoami [--server <url>] [--format text|json]\n\nVerify current CLI credentials against the Mi Skills server.")
+    console.log("skills whoami [--server <url>] [--format text|json]\n\nVerify current CLI credentials against the Skills server.")
     return 0
   }
   const cfg = loadConfig(options.homeDir)
   const auth = loadAuth(options.homeDir)
   const token = resolveAuthToken(options.homeDir)
-  const server = (values.server ?? cfg.server).replace(/\/$/, "")
+  const server = resolveServerUrl(cfg, values.server)
   const fetchFn = options.fetchFn ?? fetch
 
   if (!token) {

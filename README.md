@@ -1,6 +1,6 @@
 # skills
 
-Harness-agnostic CLI for coding agent analytics, skill/agent/rule management, and [Mi Skills](https://skills.getmi.dev).
+Harness-agnostic CLI for coding agent analytics, skill/agent/rule management, and [Skills](https://skills.getmi.dev).
 
 Works across Claude Code, Codex, OpenCode, Antigravity, Pi, Cursor, and GitHub Copilot.
 
@@ -43,12 +43,12 @@ skills stats --period 7d          # Cross-harness usage, cache hit, tools, MCP, 
 skills improve                    # Mine local sessions for AGENTS.md, rule, and skill improvements
 skills list                       # Discover local skills, agents, rules, and MCP servers
 skills overlaps                   # Find overlapping local skills, agents, and rules
-skills browse                     # Browse indexed skills, agents, and rules on Mi Skills
+skills browse                     # Browse indexed skills, agents, and rules on Skills
 skills agents install owner/repo --agent <slug>
 skills rules install owner/repo --rule <slug>
 skills login                      # Sign in with GitHub (device flow)
 skills share --dry-run            # Inspect the exact sanitized JSON rollup locally
-skills share                      # Upload Ed25519-signed weekly telemetry to Mi Skills
+skills share                      # Upload Ed25519-signed weekly telemetry to Skills
 skills mcp                        # Start local stdio MCP server
 ```
 

@@ -48,7 +48,7 @@ export const CRON_MARKER_END = "# /mi-share-auto-sync"
 
 export const AUTO_HELP = `mi-share auto <subcommand> [options]
 
-Opt-in background auto-sync for sanitized Mi Skills rollups, periodic update checks, and notifications.
+Opt-in background auto-sync for sanitized Skills rollups, periodic update checks, and notifications.
 Disabled by default. Never installs background jobs without your explicit opt-in.
 
 Subcommands:
@@ -63,7 +63,7 @@ Options:
       --anonymous        Sync anonymously (default)
       --attributed       Sync attributed to your /u/<handle> profile (requires \`mi-share login\`)
       --backend <name>   Force scheduler backend (systemd | launchd | cron)
-      --server <url>     Override Mi Skills server URL (for \`run\`)
+      --server <url>     Override Skills server URL (for \`run\`)
       --dry-run          Preview unit files and scheduler commands without making changes
       --json             Output JSON (for \`status\` and \`run\`)
   -h, --help             Show this help`
@@ -169,7 +169,7 @@ function splitCommandArgs(execPath: string): string[] {
 export function generateSystemdService(options: { readonly execPath: string }): string {
   const execStart = `${options.execPath.trim() || "mi-share"} auto run`
   return `[Unit]
-Description=Mi Skills background auto-sync
+Description=Skills background auto-sync
 After=network-online.target
 Wants=network-online.target
 
@@ -182,7 +182,7 @@ ExecStart=${execStart}
 export function generateSystemdTimer(interval: AutoSyncInterval): string {
   const calendar = interval === "weekly" ? "weekly" : "daily"
   return `[Unit]
-Description=Run Mi Skills background auto-sync (${interval})
+Description=Run Skills background auto-sync (${interval})
 
 [Timer]
 OnCalendar=${calendar}

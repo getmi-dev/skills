@@ -308,12 +308,12 @@ describe("semver & mi-share update", () => {
 describe("mi-share notify & stats offline banner", () => {
   test("OSC 9 sanitizes control sequences and desktop senders invoke platform commands via mocked exec", () => {
     expect(sanitizeOsc9Text("Hello \x1b[31mred\x1b[0m\nworld\x07!")).toBe("Hello red world!")
-    expect(formatOsc9Sequence("Mi Skills: Update\nReady")).toBe("\x1b]9;Mi Skills: Update Ready\x07")
+    expect(formatOsc9Sequence("Skills: Update\nReady")).toBe("\x1b]9;Skills: Update Ready\x07")
 
     const linuxCalls: Array<{ cmd: string; args: ReadonlyArray<string> }> = []
     let termOut = ""
     dispatchNotifications(
-      [{ event: "updateAvailable", title: "Mi Skills", message: "v0.2.0 available" }],
+      [{ event: "updateAvailable", title: "Skills", message: "v0.2.0 available" }],
       ["terminal", "osc9", "desktop"],
       {
         platform: "linux",
@@ -326,9 +326,9 @@ describe("mi-share notify & stats offline banner", () => {
         },
       },
     )
-    expect(termOut).toContain("Mi Skills notices:")
-    expect(termOut).toContain("\x1b]9;Mi Skills: v0.2.0 available\x07")
-    expect(linuxCalls).toEqual([{ cmd: "notify-send", args: ["--app-name=mi-share", "Mi Skills", "v0.2.0 available"] }])
+    expect(termOut).toContain("Skills notices:")
+    expect(termOut).toContain("\x1b]9;Skills: v0.2.0 available\x07")
+    expect(linuxCalls).toEqual([{ cmd: "notify-send", args: ["--app-name=mi-share", "Skills", "v0.2.0 available"] }])
 
     const macCalls: Array<{ cmd: string; args: ReadonlyArray<string> }> = []
     dispatchNotifications(
@@ -530,7 +530,7 @@ describe("mi-share notify & stats offline banner", () => {
       })
       expect(code).toBe(0)
       expect(fetchCalled).toBe(false)
-      expect(captured).toContain("Mi Skills notices:")
+      expect(captured).toContain("Skills notices:")
       expect(captured).toContain("CLI update available: v0.1.0 -> v0.9.0")
 
       // JSON format must stay valid JSON with no banner appended

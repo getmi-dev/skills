@@ -6,7 +6,7 @@ import { createInterface } from "node:readline"
 import { parseArgs } from "node:util"
 import { discoverLocalSkills, parsePeriod, readImprove, readStats } from "@mi-share/core"
 import type { CatalogItem } from "@mi-share/shared"
-import { loadConfig } from "./config"
+import { loadConfig, resolveServerUrl } from "./config"
 
 export const MCP_PROTOCOL_VERSION = "2024-11-05"
 export const MCP_SERVER_INFO = {
@@ -16,15 +16,15 @@ export const MCP_SERVER_INFO = {
 
 export const MCP_HELP = `mi-share mcp [options]
 
-Start a local zero-dependency MCP server over stdio (JSON-RPC 2.0) exposing Mi Skills tools:
+Start a local zero-dependency MCP server over stdio (JSON-RPC 2.0) exposing Skills tools:
   - stats_summary           Local cross-harness analytics summary via @mi-share/core
   - improve_mine            Local deterministic workflow improvement proposals via @mi-share/core
   - skills_local_overlaps   Local discovered skills, agents, rules, MCP servers & overlap clusters
-  - skills_search           Search the Mi Skills community catalog (with graceful offline handling)
+  - skills_search           Search the Skills community catalog (with graceful offline handling)
 
 Options:
       --project <dir>    Default project directory for local tools (default: cwd)
-      --server <url>     Override Mi Skills server URL for \`skills_search\`
+      --server <url>     Override Skills server URL for \`skills_search\`
   -h, --help             Show this help`
 
 export interface JsonRpcError {
@@ -102,7 +102,7 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
   {
     name: "skills_search",
     description:
-      "Search the Mi Skills public skill/agent/rule/MCP catalog (GET /api/v1/catalog) with graceful offline fallback.",
+      "Search the Skills public skill/agent/rule/MCP catalog (GET /api/v1/catalog) with graceful offline fallback.",
     inputSchema: {
       type: "object",
       properties: {
@@ -121,7 +121,7 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
           description: "Sort order (default: 'popular').",
         },
         limit: { type: "integer", minimum: 1, maximum: 50, description: "Max results to return (default: 10)." },
-        server: { type: "string", description: "Optional Mi Skills server URL override." },
+        server: { type: "string", description: "Optional Skills server URL override." },
       },
       additionalProperties: false,
     },
@@ -284,11 +284,10 @@ function callSkillsLocalOverlaps(args: Record<string, unknown>, ctx: McpContext)
 
 async function callSkillsSearch(args: Record<string, unknown>, ctx: McpContext) {
   const cfg = loadConfig(ctx.homeDir)
-  const server = (
-    typeof args.server === "string" && args.server.trim()
-      ? args.server.trim()
-      : ctx.server ?? cfg.server
-  ).replace(/\/$/, "")
+  const server = resolveServerUrl(
+    cfg,
+    typeof args.server === "string" && args.server.trim() ? args.server.trim() : ctx.server,
+  )
   const q = typeof args.q === "string" ? args.q.trim() : ""
   const kind = typeof args.kind === "string" ? args.kind.trim() : ""
   const harness = typeof args.harness === "string" ? args.harness.trim() : ""
@@ -323,7 +322,7 @@ async function callSkillsSearch(args: Record<string, unknown>, ctx: McpContext) 
         offline: true,
         server,
         query: q,
-        error: `Mi Skills catalog returned HTTP ${res.status}.`,
+        error: `Skills catalog returned HTTP ${res.status}.`,
         items: [],
       })
     }
@@ -360,7 +359,7 @@ async function callSkillsSearch(args: Record<string, unknown>, ctx: McpContext) 
       offline: true,
       server,
       query: q,
-      error: `Could not reach Mi Skills at ${server}: ${error instanceof Error ? error.message : String(error)}`,
+      error: `Could not reach Skills at ${server}: ${error instanceof Error ? error.message : String(error)}`,
       items: [],
     })
   }
