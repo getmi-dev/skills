@@ -60,9 +60,11 @@ jobs:
           - target: linux-arm64
             os: ubuntu-24.04-arm
           - target: darwin-arm64
-            os: macos-14
+            os: ubuntu-latest
+            cross: true
           - target: darwin-x64
             os: macos-15-intel
+            cross: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -82,7 +84,11 @@ jobs:
           tarball=$(ls dist/skills-*-${{ matrix.target }}.tar.gz)
           tmpdir=$(mktemp -d)
           tar -xzf "$tarball" -C "$tmpdir"
-          "$tmpdir"/skills-*/skills --version
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            file "$tmpdir"/skills-*/skills | grep -q "Mach-O 64-bit arm64 executable"
+          else
+            "$tmpdir"/skills-*/skills --version
+          fi
           rm -rf "$tmpdir"
 
       - uses: actions/upload-artifact@v4
