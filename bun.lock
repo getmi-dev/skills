@@ -33,6 +33,14 @@
         "@types/ini": "^4.1.1",
       },
     },
+    "packages/npm": {
+      "name": "@getmi/skills",
+      "version": "0.1.0",
+      "bin": {
+        "skills": "./bin/skills.mjs",
+        "mi-skills": "./bin/skills.mjs",
+      },
+    },
     "packages/shared": {
       "name": "@mi-share/shared",
       "version": "0.1.0",
@@ -48,6 +56,8 @@
     },
   },
   "packages": {
+    "@getmi/skills": ["@getmi/skills@workspace:packages/npm"],
+
     "@mi-share/cli": ["@mi-share/cli@workspace:packages/cli"],
 
     "@mi-share/core": ["@mi-share/core@workspace:packages/core"],
