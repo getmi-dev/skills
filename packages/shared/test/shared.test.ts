@@ -5,9 +5,12 @@ import {
   isoWeekFromDate,
   isValidDeviceId,
   isValidMachineLabel,
+  resolveUsageCacheTokens,
   sanitizeCommandPrefix,
   scanCatalogContent,
   scanIngestPayload,
+  validateStatsInvariants,
+  type PublicStatsUploadPayload,
 } from "../src/index"
 
 describe("@mi-share/shared", () => {
@@ -116,6 +119,7 @@ describe("@mi-share/shared", () => {
       deviceId: "a1b2c3d4e5f60718",
       machineLabel: "linux-desktop",
       mode: "attributed",
+      skills: [{ slug: "pytest", kind: "skill", contentHash: "a".repeat(64), invocations: 1, sessions: 1, harnesses: ["codex"] }],
     })
     expect(validScan.ok).toBe(true)
     expect(validScan.findings).toHaveLength(0)
@@ -127,12 +131,72 @@ describe("@mi-share/shared", () => {
       deviceId: "alice@example.com",
       machineLabel: "/home/alice/work",
       mode: "attributed",
+      skills: [{ slug: "pytest", kind: "skill", contentHash: "not-a-sha256", invocations: 1, sessions: 1, harnesses: ["codex"] }],
     })
     expect(invalidScan.ok).toBe(false)
     const codes = invalidScan.findings.map((f) => f.code)
     expect(codes).toContain("invalid_device_id")
     expect(codes).toContain("invalid_machine_label")
+    expect(codes).toContain("invalid_skill_content_hash")
     expect(codes).toContain("pii_email")
     expect(codes).toContain("pii_home_path")
+  })
+
+  test("resolveUsageCacheTokens prefers cacheInputTokens and validateStatsInvariants bounds it", () => {
+    expect(resolveUsageCacheTokens({ inputTokens: 1_000_000, cacheReadTokens: 95_000, cacheInputTokens: 100_000 })).toEqual({
+      read: 95_000,
+      input: 100_000,
+    })
+    expect(resolveUsageCacheTokens({ inputTokens: 200_000, cacheReadTokens: 150_000 })).toEqual({
+      read: 150_000,
+      input: 200_000,
+    })
+    expect(resolveUsageCacheTokens({ inputTokens: 1_000_000, cacheReadTokens: 120_000, cacheInputTokens: 100_000 })).toBeNull()
+
+    const basePayload = (usage: PublicStatsUploadPayload["usage"]): PublicStatsUploadPayload => ({
+      schemaVersion: 1,
+      week: "2026-W52",
+      contributorHash: "a".repeat(32),
+      mode: "anonymous",
+      harnesses: ["antigravity"],
+      hasMiEnrichment: false,
+      sessions: 1,
+      turns: 2,
+      agentMs: 10_000,
+      activeDays: 1,
+      currentStreakDays: 1,
+      longestStreakDays: 1,
+      usage,
+      quality: { steered: 0, changedFiles: 0 },
+      time: {
+        prompts: 0,
+        promptWaitMs: 0,
+        questions: 0,
+        questionWaitMs: 0,
+        interruptedTurns: 0,
+        interruptedMs: 0,
+        failedTurns: 0,
+        failedMs: 0,
+        loopingTurns: 0,
+      },
+      tools: { totalCalls: 0, totalErrors: 0, topTools: [], mcpServers: [], topBashPrefixes: [] },
+      friction: { denied: [], failedCommands: [] },
+      subagents: [],
+      skills: [],
+    })
+
+    const exceedsInput = validateStatsInvariants(
+      basePayload([{ harness: "antigravity", model: "m", turns: 2, inputTokens: 100_000, outputTokens: 100, cacheReadTokens: 50_000, cacheInputTokens: 200_000 }]),
+      { now: new Date("2026-12-28T00:00:00Z") },
+    )
+    expect(exceedsInput.action).toBe("reject")
+    expect(exceedsInput.findings.map((f) => f.code)).toContain("CACHE_INPUT_EXCEEDS_INPUT")
+
+    const readExceedsCacheInput = validateStatsInvariants(
+      basePayload([{ harness: "antigravity", model: "m", turns: 2, inputTokens: 1_000_000, outputTokens: 100, cacheReadTokens: 150_000, cacheInputTokens: 100_000 }]),
+      { now: new Date("2026-12-28T00:00:00Z") },
+    )
+    expect(readExceedsCacheInput.action).toBe("reject")
+    expect(readExceedsCacheInput.findings.map((f) => f.code)).toContain("CACHE_READ_EXCEEDS_INPUT")
   })
 })

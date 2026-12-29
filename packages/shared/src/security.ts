@@ -601,6 +601,20 @@ export function scanIngestPayload(payload: unknown): ScanResult {
         findings.push(...attFindings)
       }
     }
+    if (Array.isArray(record.skills)) {
+      record.skills.forEach((skill, idx) => {
+        if (skill && typeof skill === "object" && !Array.isArray(skill)) {
+          const hash = (skill as Record<string, unknown>).contentHash
+          if (hash !== undefined && (typeof hash !== "string" || !SHA256_HEX_REGEX.test(hash))) {
+            findings.push({
+              code: "invalid_skill_content_hash",
+              field: `skills[${idx}].contentHash`,
+              message: "Telemetry rejected: 'contentHash' must be a 64-character SHA-256 hex string.",
+            })
+          }
+        }
+      })
+    }
   }
 
   walk(payload, "", 0)

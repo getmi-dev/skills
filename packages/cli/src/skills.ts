@@ -31,7 +31,7 @@ Subcommands:
   diff <aSlug> <bSlug>      Show a line-by-line diff between two local or remote items
   check <path>              Run the 4-layer security & secret scanner on a local file (+ sibling scripts)
   submit <owner/repo>       Submit a public GitHub repository to be crawled & indexed
-  publish <path>            Run 4-layer security scan and publish/index a local skill, agent, or rule
+  publish <path|slug>       Run 4-layer security scan and publish/index a local item (or share to --org)
 
 Options:
   -s, --skill <slug>        Install specific skill(s) from a repo/path (repeatable, or "*" for all)
@@ -53,7 +53,7 @@ Options:
       --claimed <status>    Filter claim status (claimed|unclaimed)
       --has-telemetry       Only show items with live runtime telemetry
       --drifted             Only show forked items whose upstream has updated
-      --source <src>        Filter org catalog source (org_repo|observed)
+      --source <src>        Filter org catalog source (org_repo|shared)
       --sort <mode>         featured | popular | quality | ecosystem | stars | recent
       --limit <n>           Max results to show (default: 25, max: 100)
       --local               Search local inventory only (for \`search\`)
@@ -63,7 +63,7 @@ Options:
       --allow-quarantined   Allow installing a quarantined item after review
       --submit              Immediately index the detected GitHub repo (for \`publish\`)
       --strict              Treat quarantined findings as exit code 1 (for \`check\`)
-      --org <slug>          Scope \`search\`/\`browse\`/\`inspect\`/\`diff\`/\`install\` to a private org
+      --org <slug>          Scope \`search\`/\`browse\`/\`inspect\`/\`diff\`/\`install\`/\`publish\` to a private org
       --server <url>        Override Skills API server URL
       --format <fmt>        text | json (default: text)
       --json                Shortcut for --format json
@@ -578,31 +578,93 @@ async function runCatalogCommand(
   if (sub === "publish") {
     const target = positionals[1]
     if (!target) {
-      console.error(`${cmdLabel} publish: path to a local SKILL.md / agent / rule file is required.`)
+      console.error(`${cmdLabel} publish: path or local slug of a SKILL.md / agent / rule is required.`)
       return 2
     }
-    const resolved = path.resolve(cwd, target)
-    if (!existsSync(resolved)) {
-      console.error(`${cmdLabel} publish: file not found: ${resolved}`)
-      return 1
+    const inventory = discoverLocalSkills({ directory: cwd, ...(opts.homeDir ? { homeDir: opts.homeDir } : {}) })
+    const allLocal = [...inventory.skills, ...inventory.agents, ...inventory.rules]
+    let resolved = path.resolve(cwd, target)
+    let matched: LocalSkillRecord | undefined
+    if (existsSync(resolved)) {
+      matched = allLocal.find((i) => i.filePath === resolved || i.realPath === resolved)
+    } else {
+      const targetLower = target.trim().toLowerCase()
+      const pool = agentOnly ? inventory.agents : ruleOnly ? inventory.rules : allLocal
+      matched = pool.find((i) => i.slug.toLowerCase() === targetLower)
+      if (!matched) {
+        console.error(`${cmdLabel} publish: file or local slug not found: ${target}`)
+        return 1
+      }
+      resolved = matched.filePath
     }
     const content = readFileSync(resolved, "utf8")
-    const scan = scanLocalArtifact(resolved, content, { path: target })
+    const siblingFiles = collectLocalSiblingFiles(resolved)
+    const scan = scanSkillSecurity(content, { fields: { path: target }, siblingFiles })
     if (!scan.ok) {
       console.error(`BLOCKED: 4-layer security scanner found ${scan.findings.length} issue(s) in ${resolved}:`)
       for (const f of scan.findings) console.error(`  - [${f.severity}:${f.code}] ${f.message}`)
       return 1
     }
-    const inventory = discoverLocalSkills({ directory: cwd, ...(opts.homeDir ? { homeDir: opts.homeDir } : {}) })
-    const matched = [...inventory.skills, ...inventory.agents, ...inventory.rules].find(
-      (i) => i.filePath === resolved || i.realPath === resolved,
-    )
-    const detectedRepo = values.repo ? normalizeRepoArg(values.repo) : matched?.githubRepo
 
     if (format !== "json") {
       console.log(`4-layer security scan PASSED (${scan.status}) for ${resolved}.`)
       for (const f of scan.findings) console.warn(`  ! [${f.severity}:${f.code}] ${f.message}`)
     }
+
+    if (orgSlug) {
+      if (!token) {
+        console.error(`${cmdLabel} publish --org: GitHub login required. Run \`skills login\` first.`)
+        return 1
+      }
+      const kind = matched?.kind ?? (agentOnly ? "agent" : ruleOnly ? "rule" : "skill")
+      const slug =
+        matched?.slug ??
+        (path.basename(resolved).toLowerCase() === "skill.md"
+          ? path.basename(path.dirname(resolved))
+          : path.basename(resolved).replace(/\.(?:mdc|md)$/i, ""))
+      try {
+        const res = await fetchFn(
+          `${server}/api/v1/orgs/${encodeURIComponent(orgSlug)}/catalog/share`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json",
+              authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              slug,
+              name: matched?.name,
+              kind,
+              description: matched?.description,
+              content,
+              tags: matched?.tags,
+              siblingFiles,
+            }),
+          },
+        )
+        const data = (await res.json().catch(() => ({}))) as { ok?: boolean; item?: CatalogItem; error?: string }
+        if (!res.ok) {
+          console.error(`${cmdLabel} publish --org: ${data.error || `HTTP ${res.status}`}`)
+          return 1
+        }
+        if (format === "json") {
+          process.stdout.write(`${JSON.stringify({ ok: true, scan, org: orgSlug, item: data.item }, null, 2)}\n`)
+          return 0
+        }
+        const sharedSlug = data.item?.slug ?? slug
+        console.log(`Shared [${data.item?.kind ?? kind}] ${sharedSlug} privately with org ${orgSlug}.`)
+        console.log(`Team members can install it with:\n  skills add --org ${orgSlug} ${sharedSlug}`)
+        return 0
+      } catch (error) {
+        console.error(
+          `${cmdLabel} publish --org: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`,
+        )
+        return 1
+      }
+    }
+
+    const detectedRepo = values.repo ? normalizeRepoArg(values.repo) : matched?.githubRepo
 
     if (detectedRepo) {
       if (values.submit) {

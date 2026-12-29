@@ -19,8 +19,8 @@ afterEach(() => {
   }
 })
 
-describe("Wave 1 harness collectors + mi.db deduplication", () => {
-  test("collects Claude, Codex, OpenCode, Antigravity, Pi, Copilot, Cursor and deduplicates mi.db", () => {
+describe("Wave 1 native harness collectors", () => {
+  test("collects Claude, Codex, OpenCode, Antigravity, Pi, Copilot, Cursor directly and ignores mi.db", () => {
     const home = makeTempHome()
     const now = Date.now()
     const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString()
@@ -251,15 +251,15 @@ describe("Wave 1 harness collectors + mi.db deduplication", () => {
     )
     miDb.close()
 
-    const dataset = collectAllHarnesses({ homeDir: home, miDataDir: miDir })
-    expect(dataset.hasMiEnrichment).toBe(true)
-    expect(dataset.undoEvents).toHaveLength(1)
+    const dataset = collectAllHarnesses({ homeDir: home })
+    expect(dataset.hasMiEnrichment).toBe(false)
+    expect(dataset.undoEvents).toHaveLength(0)
 
     const bySource = new Map(dataset.sources.map((s) => [s.source, s]))
-    expect(bySource.get("mi")?.sessions).toBe(1)
-    // Claude had 2 files on disk, 1 owned by mi.db -> 1 kept + 1 deduped!
-    expect(bySource.get("claude")?.sessions).toBe(1)
-    expect(bySource.get("claude")?.skippedDuplicates).toBe(1)
+    expect(bySource.has("mi")).toBe(false)
+    // Both Claude files are collected directly without mi.db claiming either one.
+    expect(bySource.get("claude")?.sessions).toBe(2)
+    expect(bySource.get("claude")?.skippedDuplicates).toBe(0)
     expect(bySource.get("codex")?.sessions).toBe(1)
     expect(bySource.get("opencode")?.sessions).toBe(1)
     expect(bySource.get("antigravity")?.sessions).toBe(1)
@@ -267,10 +267,148 @@ describe("Wave 1 harness collectors + mi.db deduplication", () => {
     expect(bySource.get("copilot")?.sessions).toBe(1)
     expect(bySource.get("cursor")?.sessions).toBe(1)
     expect(dataset.sessions).toHaveLength(8)
+  })
 
-    // Without mi.db, both Claude files are collected!
-    const standalone = collectAllHarnesses({ homeDir: home, includeMi: false })
-    expect(standalone.hasMiEnrichment).toBe(false)
-    expect(standalone.sources.find((s) => s.source === "claude")?.sessions).toBe(2)
+  test("antigravity collector parses GENERIC tool errors, non-zero exit codes, permission denials, and canceled turns", () => {
+    const home = makeTempHome()
+    const now = Date.now()
+    const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString()
+
+    const agyDir = path.join(home, ".gemini", "antigravity-cli", "brain", "agy-err-1", ".system_generated", "logs")
+    mkdirSync(agyDir, { recursive: true })
+    writeFileSync(
+      path.join(agyDir, "transcript.jsonl"),
+      [
+        JSON.stringify({ type: "USER_INPUT", content: "Active Workspaces:\n- /tmp/demo\nRun checks", created_at: iso(-10_000) }),
+        JSON.stringify({
+          type: "PLANNER_RESPONSE",
+          model: "gemini-4-neon-high",
+          input_tokens: 1000,
+          output_tokens: 200,
+          cache_read_tokens: 9000,
+          tool_calls: [
+            { name: "run_command", args: { CommandLine: "bun test" } },
+            { name: "edit_file", args: { Path: "/tmp/demo/a.ts" } },
+            { name: "run_command", args: { CommandLine: "rm -rf /" } },
+          ],
+          created_at: iso(-9_000),
+          status: "DONE",
+        }),
+        JSON.stringify({
+          type: "GENERIC",
+          status: "DONE",
+          created_at: iso(-8_500),
+          content: `Created At: ${iso(-8_500)}\nCompleted At: ${iso(-8_000)}\nCommand exited with code 1.\n`,
+        }),
+        JSON.stringify({
+          type: "GENERIC",
+          status: "ERROR",
+          error: "target content not found",
+          created_at: iso(-8_000),
+          content: "Encountered error in step execution: target content not found",
+        }),
+        JSON.stringify({
+          type: "GENERIC",
+          status: "ERROR",
+          error: "Permission denied by user",
+          created_at: iso(-7_500),
+          content: "Permission denied by user",
+        }),
+        JSON.stringify({ type: "USER_INPUT", content: "Cancel this", created_at: iso(-5_000) }),
+        JSON.stringify({
+          type: "PLANNER_RESPONSE",
+          model: "gemini-4-neon-high",
+          input_tokens: 500,
+          output_tokens: 50,
+          cache_read_tokens: 9500,
+          tool_calls: [{ name: "run_command", args: { CommandLine: "sleep 60" } }],
+          created_at: iso(-4_500),
+          status: "DONE",
+        }),
+        JSON.stringify({
+          type: "GENERIC",
+          status: "CANCELED",
+          created_at: iso(-4_000),
+          content: `Created At: ${iso(-4_000)}\nCompleted At: ${iso(-3_500)}\nStep was canceled`,
+        }),
+      ].join("\n"),
+    )
+
+    const dataset = collectAllHarnesses({ homeDir: home, sources: ["antigravity"] })
+    const session = dataset.sessions[0]!
+    expect(session.turns).toHaveLength(2)
+    expect(session.turns[0]!.tools.map((t) => ({ name: t.name, status: t.status, errorType: t.errorType }))).toEqual([
+      { name: "run_command", status: "error", errorType: "tool" },
+      { name: "edit_file", status: "error", errorType: "tool" },
+      { name: "run_command", status: "error", errorType: "permission" },
+    ])
+    expect(session.turns[1]!.outcome).toBe("interrupted")
+  })
+
+  test("antigravity collector skips skill/config paths when inferring repo directory and propagates subagent roles", () => {
+    const home = makeTempHome()
+    const repo = path.join(home, "work", "my-repo")
+    mkdirSync(path.join(repo, ".git"), { recursive: true })
+    mkdirSync(path.join(repo, "src"), { recursive: true })
+
+    const childConvId = "abf47184-c8b6-4cc3-8b86-a059f7617774"
+    const parentDir = path.join(home, ".gemini", "antigravity-cli", "brain", "parent-conv-1", ".system_generated", "logs")
+    const childDir = path.join(home, ".gemini", "antigravity-cli", "brain", childConvId, ".system_generated", "logs")
+    mkdirSync(parentDir, { recursive: true })
+    mkdirSync(childDir, { recursive: true })
+
+    const now = Date.now()
+    const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString()
+
+    writeFileSync(
+      path.join(parentDir, "transcript.jsonl"),
+      [
+        JSON.stringify({ type: "USER_INPUT", content: "Fix bug", created_at: iso(-5_000) }),
+        JSON.stringify({
+          type: "PLANNER_RESPONSE",
+          model: "gemini-4-neon-high",
+          input_tokens: 400,
+          output_tokens: 100,
+          cache_read_tokens: 4000,
+          tool_calls: [
+            { name: "read_file", args: { Path: path.join(home, ".agents", "skills", "pragmatic-coding", "SKILL.md") } },
+            { name: "edit_file", args: { Path: path.join(repo, "src", "index.ts") } },
+            { name: "invoke_subagent", args: { TypeName: "\"research\"", Role: "\"Code Auditor\"" } },
+          ],
+          created_at: iso(-4_000),
+          status: "DONE",
+        }),
+        JSON.stringify({ type: "GENERIC", status: "DONE", created_at: iso(-3_900), content: "skill content" }),
+        JSON.stringify({ type: "GENERIC", status: "DONE", created_at: iso(-3_800), content: "edited" }),
+        JSON.stringify({
+          type: "GENERIC",
+          status: "DONE",
+          created_at: iso(-3_700),
+          content: `Created the following subagent:\n{"conversationId": "${childConvId}"}`,
+        }),
+      ].join("\n"),
+    )
+
+    writeFileSync(
+      path.join(childDir, "transcript.jsonl"),
+      [
+        JSON.stringify({
+          type: "PLANNER_RESPONSE",
+          source: "SUBAGENT",
+          model: "gemini-4-neon-high",
+          input_tokens: 300,
+          output_tokens: 80,
+          cache_read_tokens: 2000,
+          created_at: iso(-3_500),
+          status: "DONE",
+        }),
+      ].join("\n"),
+    )
+
+    const dataset = collectAllHarnesses({ homeDir: home, sources: ["antigravity"] })
+    const parent = dataset.sessions.find((s) => s.nativeId === "parent-conv-1")!
+    const child = dataset.sessions.find((s) => s.nativeId === childConvId)!
+    expect(parent.directory).toBe(repo)
+    expect(child.subagentRole).toBe("research")
   })
 })

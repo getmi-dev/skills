@@ -40,7 +40,7 @@ Discovery & Management:
 
 Analytics & Sharing:
   try               One-shot scan & upload to open a live community comparison and insights page
-  stats             Cross-harness local analytics (Claude, Codex, OpenCode, Antigravity, Pi, Cursor, Copilot + mi.db)
+  stats             Cross-harness local analytics (Claude, Codex, OpenCode, Antigravity, Pi, Cursor, Copilot)
   improve           Mine local sessions & PR reviews for AGENTS.md, permission, skill, agent & routing improvements
   share             Sign & upload sanitized weekly rollups (backfills up to 12w by default, max 16w)
   auto              Opt-in background auto-sync scheduler (systemd, launchd, or cron) and quiet run cycle
@@ -51,7 +51,7 @@ Account & Utilities:
   logout            Clear saved CLI credentials
   whoami            Verify active credentials against the Skills server
   status            Show detected harnesses, local 30d logs, inventory, device key & auth state
-  config            View or update local CLI configuration (~/.config/mi-share/config.json)
+  config            View or update local CLI configuration (~/.config/mi-skills/config.json)
   keys              Manage scoped personal API keys (\`mish_...\`) for custom app integrations
   webhooks          Manage outbound HMAC-SHA256 webhooks on Skills
   notify            Opt-in terminal, OSC 9, and desktop notifications + non-blocking shell hook

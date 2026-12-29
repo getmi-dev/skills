@@ -33,7 +33,6 @@ Options:
       --period <period>     Window to scan: 7d, 4w, 30d, 12w (default: 4w)
       --server <url>        Override Skills server URL
       --no-open             Print the comparison URL without opening a browser
-      --no-mi               Ignore mi.db enrichment (pure native harness logs)
       --no-diff-kept        Skip git diff-kept survival checks
       --dry-run             Print the sanitized snapshot JSON without uploading
       --json                Output machine-readable JSON
@@ -255,7 +254,6 @@ export async function runTry(argv: string[], cwd = process.cwd(), options: RunTr
     period?: string
     server?: string
     "no-open": boolean
-    "no-mi": boolean
     "no-diff-kept": boolean
     "dry-run": boolean
     json: boolean
@@ -270,7 +268,6 @@ export async function runTry(argv: string[], cwd = process.cwd(), options: RunTr
         period: { type: "string" },
         server: { type: "string" },
         "no-open": { type: "boolean", default: false },
-        "no-mi": { type: "boolean", default: false },
         "no-diff-kept": { type: "boolean", default: false },
         "dry-run": { type: "boolean", default: false },
         json: { type: "boolean", default: false },
@@ -310,7 +307,6 @@ export async function runTry(argv: string[], cwd = process.cwd(), options: RunTr
       since,
       now: nowMs,
       homeDir: options.homeDir,
-      includeMi: !values["no-mi"],
       checkDiffKept: !values["no-diff-kept"],
     })
 

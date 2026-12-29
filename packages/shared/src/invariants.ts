@@ -1,7 +1,26 @@
 // Hard physical & temporal invariants and anomaly quarantine rules for Skills telemetry ingest.
 // Worker-safe (zero Node built-ins) so both CLI and Cloudflare Workers/Bun server enforce identical bounds.
 import { isoWeekFromDate } from "./format"
-import type { PublicStatsUploadPayload } from "./types"
+import type { PublicStatsUploadPayload, UsageBucket } from "./types"
+
+/**
+ * Extracts validated prompt cache `(read, input)` token counts from a UsageBucket.
+ * Prefers `cacheInputTokens` (prompt tokens from cache-reporting turns only) when present
+ * so non-cache-reporting turns in the same bucket never dilute cache hit rate.
+ */
+export function resolveUsageCacheTokens(
+  u: Pick<UsageBucket, "inputTokens" | "cacheReadTokens" | "cacheInputTokens">,
+): { readonly read: number; readonly input: number } | null {
+  const read = u.cacheReadTokens
+  if (typeof read !== "number" || !Number.isFinite(read) || read <= 0) return null
+  const input =
+    typeof u.cacheInputTokens === "number" && Number.isFinite(u.cacheInputTokens) && u.cacheInputTokens > 0
+      ? u.cacheInputTokens
+      : u.inputTokens
+  if (typeof input !== "number" || !Number.isFinite(input) || input <= 0) return null
+  if (read > input * 1.1) return null
+  return { read: Math.min(read, input), input }
+}
 
 export type InvariantAction = "accept" | "quarantine" | "reject"
 
@@ -176,10 +195,19 @@ export function validateStatsInvariants(
         totalOutputTokens += u.outputTokens
       }
       const cacheReadOk = checkNonNegFinite(u.cacheReadTokens, `${p}.cacheReadTokens`, false)
-      if (inOk && cacheReadOk && u.inputTokens > 0 && u.cacheReadTokens! > u.inputTokens * 1.1) {
+      const cacheInputOk = checkNonNegFinite(u.cacheInputTokens, `${p}.cacheInputTokens`, false)
+      if (inOk && cacheInputOk && u.inputTokens > 0 && u.cacheInputTokens! > u.inputTokens * 1.1) {
+        addReject(
+          "CACHE_INPUT_EXCEEDS_INPUT",
+          `${p}.cacheInputTokens (${u.cacheInputTokens}) exceeds inputTokens (${u.inputTokens}).`,
+          `${p}.cacheInputTokens`,
+        )
+      }
+      const cacheDenom = cacheInputOk && u.cacheInputTokens! > 0 ? u.cacheInputTokens! : u.inputTokens
+      if (inOk && cacheReadOk && cacheDenom > 0 && u.cacheReadTokens! > cacheDenom * 1.1) {
         addReject(
           "CACHE_READ_EXCEEDS_INPUT",
-          `${p}.cacheReadTokens (${u.cacheReadTokens}) exceeds inputTokens (${u.inputTokens}).`,
+          `${p}.cacheReadTokens (${u.cacheReadTokens}) exceeds cache input denominator (${cacheDenom}).`,
           `${p}.cacheReadTokens`,
         )
       }

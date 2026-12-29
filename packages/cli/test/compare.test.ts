@@ -67,7 +67,7 @@ describe("mi-share CLI --compare integration", () => {
       }
 
       const statsCode = await runStats(
-        ["--compare", "--server", "http://127.0.0.1:9999", "--no-mi", "--no-diff-kept", "--format", "json"],
+        ["--compare", "--server", "http://127.0.0.1:9999", "--no-diff-kept", "--format", "json"],
         tmp,
         { fetchFn: offlineFetch, homeDir: tmp },
       )
@@ -78,7 +78,7 @@ describe("mi-share CLI --compare integration", () => {
 
       captured = ""
       const improveCode = await runImprove(
-        ["--compare", "--server", "http://127.0.0.1:9999", "--no-mi", "--format", "json"],
+        ["--compare", "--server", "http://127.0.0.1:9999", "--format", "json"],
         tmp,
         { fetchFn: offlineFetch, homeDir: tmp },
       )

@@ -25,7 +25,7 @@ import { computeStats, type Stats, type StatsGitRunner } from "./stats"
 export interface BuildUploadOptions extends UploadPrivacyOptions {
   /** ISO week override (defaults to current UTC ISO week). */
   readonly week?: string
-  /** Local random seed (stored locally in ~/.config/mi-share/, never uploaded directly). */
+  /** Local random seed (stored locally in ~/.config/mi-skills/, never uploaded directly). */
   readonly localSeed?: string
   /** Opaque random per-device hex ID (never hostname/MAC) for multi-machine weekly merging. */
   readonly deviceId?: string
@@ -81,9 +81,13 @@ export function buildUploadPayload(
   for (const row of stats.quality.undoneByModel ?? []) {
     undoneByModel.set(`${row.harness}\0${row.model}`, row.undone)
   }
-  const cacheByModel = new Map<string, { read: number; write: number }>()
+  const cacheByModel = new Map<string, { read: number; write: number; input: number }>()
   for (const row of stats.efficiency.cacheByModel ?? []) {
-    cacheByModel.set(`${row.harness}\0${row.model}`, { read: row.readTokens, write: row.writeTokens })
+    cacheByModel.set(`${row.harness}\0${row.model}`, {
+      read: row.readTokens,
+      write: row.writeTokens,
+      input: row.readTokens + row.writeTokens + row.uncachedTokens,
+    })
   }
 
   const usage: UsageBucket[] = stats.usage.map((row) => {
@@ -91,14 +95,20 @@ export function buildUploadPayload(
     const diff = diffByModel.get(key)
     const undone = undoneByModel.get(key)
     const cache = cacheByModel.get(key)
-    const totalInput = cache ? Math.max(row.input, cache.read + cache.write) : row.input
+    const totalInput = cache ? Math.max(row.input, cache.input, cache.read + cache.write) : row.input
     return {
       harness: row.harness,
       model: row.model || "default",
       turns: row.turns,
       inputTokens: totalInput,
       outputTokens: row.output,
-      ...(cache ? { cacheReadTokens: cache.read, cacheWriteTokens: cache.write } : {}),
+      ...(cache
+        ? {
+            cacheReadTokens: cache.read,
+            cacheWriteTokens: cache.write,
+            ...(cache.input > 0 ? { cacheInputTokens: cache.input } : {}),
+          }
+        : {}),
       ...(options.hideCost ? {} : { costUsd: Math.round(row.cost * 100) / 100 }),
       ...(undone !== undefined ? { undoneTurns: undone } : {}),
       ...(diff ? { diffKeptTurns: diff.kept, diffCheckedTurns: diff.checked } : {}),
@@ -131,6 +141,7 @@ export function buildUploadPayload(
       slug,
       ...(local?.githubRepo ? { githubRepo: local.githubRepo } : {}),
       ...(local?.githubPath ? { githubPath: local.githubPath } : {}),
+      ...(local?.normalizedContentHash ? { contentHash: local.normalizedContentHash } : {}),
       kind: "skill",
       invocations: s.uses,
       sessions: s.sessions,
@@ -179,6 +190,7 @@ export function buildUploadPayload(
       slug,
       ...(entry.local?.githubRepo ? { githubRepo: entry.local.githubRepo } : {}),
       ...(entry.local?.githubPath ? { githubPath: entry.local.githubPath } : {}),
+      ...(entry.local?.normalizedContentHash ? { contentHash: entry.local.normalizedContentHash } : {}),
       kind: "agent" as const,
       invocations: entry.invocations,
       sessions: entry.sessions,

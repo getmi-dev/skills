@@ -29,7 +29,7 @@ type Section = (typeof SECTIONS)[number]
 export const STATS_HELP = `mi-share stats [options]
 
 Cross-harness agentic analytics from your local logs (Claude Code, Codex, OpenCode,
-Antigravity, Pi, Cursor, Copilot, plus optional mi.db enrichment). Sends nothing unless you share.
+Antigravity, Pi, Cursor, Copilot). Sends nothing unless you share.
 
 Options:
       --period <period>     7d, 30d, 4w, … or all (default: 30d)
@@ -37,7 +37,6 @@ Options:
       --section <section>   all | overview | tools | agents | quality (default: all)
       --project [dir]       Only sessions in this project (default: cwd)
       --sources <list>      Comma-separated sources (${ALL_COLLECTOR_SOURCES.join(",")})
-      --no-mi               Ignore mi.db enrichment (pure native harness logs)
       --no-diff-kept        Skip git diff-kept checks
       --compare             Compare local stats against community benchmarks (GET /api/v1/benchmarks)
       --server <url>        Override Skills server URL for --compare
@@ -139,7 +138,6 @@ export async function runStats(argv: string[], cwd = process.cwd(), options: Cli
     ...(directory ? { directory } : {}),
     ...(sources?.length ? { sources } : {}),
     ...(options.homeDir ? { homeDir: options.homeDir } : {}),
-    includeMi: !values["no-mi"],
     checkDiffKept: !values["no-diff-kept"],
   })
 
@@ -238,7 +236,6 @@ function parseStats(argv: string[]) {
       section: { type: "string", default: "all" },
       project: { type: "boolean", default: false },
       sources: { type: "string" },
-      "no-mi": { type: "boolean", default: false },
       "no-diff-kept": { type: "boolean", default: false },
       compare: { type: "boolean", default: false },
       server: { type: "string" },

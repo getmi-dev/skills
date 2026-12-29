@@ -353,4 +353,56 @@ describe("skills CLI: first-class agents & rules discovery, attribution, and com
       rmSync(root, { recursive: true, force: true })
     }
   })
+
+  test("`skills publish <slug> --org <org>` shares a private local skill to an org after security scanning", async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "mi-skills-org-share-"))
+    const home = path.join(root, "home")
+    const project = path.join(root, "project")
+    mkdirSync(path.join(home, ".agents", "skills", "team-playbook"), { recursive: true })
+    mkdirSync(path.join(home, ".config", "mi-skills"), { recursive: true })
+    mkdirSync(project, { recursive: true })
+
+    const skillBody = "---\nname: Team Playbook\ndescription: Internal deploy checklist.\n---\n\n# Team Playbook\n\nVerify migrations first."
+    writeFileSync(path.join(home, ".agents", "skills", "team-playbook", "SKILL.md"), skillBody, "utf8")
+    writeFileSync(
+      path.join(home, ".config", "mi-skills", "auth.json"),
+      JSON.stringify({ handle: "alice", accessToken: "tok_org_member" }),
+      "utf8",
+    )
+
+    const posted: { url: string; body?: Record<string, unknown> } = { url: "" }
+    const mockFetch = (async (input: string | URL, init?: RequestInit) => {
+      posted.url = String(input)
+      posted.body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          item: {
+            id: "oshr_123",
+            slug: "team-playbook",
+            name: "Team Playbook",
+            kind: "skill",
+            sourceType: "hosted",
+            discoveredVia: "user_submit",
+          },
+        }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      )
+    }) as unknown as typeof fetch
+
+    try {
+      const code = await runSkills(
+        ["publish", "team-playbook", "--org", "acme-corp", "--json"],
+        project,
+        { homeDir: home, fetchFn: mockFetch },
+      )
+      expect(code).toBe(0)
+      expect(posted.url).toBe("https://skills.getmi.dev/api/v1/orgs/acme-corp/catalog/share")
+      expect(posted.body?.slug).toBe("team-playbook")
+      expect(posted.body?.kind).toBe("skill")
+      expect(posted.body?.content).toBe(skillBody)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })

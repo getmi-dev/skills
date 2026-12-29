@@ -66,6 +66,8 @@ export interface UsageBucket {
   readonly outputTokens: number
   readonly cacheReadTokens?: number
   readonly cacheWriteTokens?: number
+  /** Total prompt input tokens across cache-reporting turns only (prevents dilution from turns without cache breakdown). */
+  readonly cacheInputTokens?: number
   readonly reasoningTokens?: number
   readonly costUsd?: number
   readonly undoneTurns?: number
@@ -111,6 +113,8 @@ export interface SkillUsageSignal {
   readonly githubRepo?: string
   /** Path inside the GitHub repo (e.g. "skills/python-pytest/SKILL.md") */
   readonly githubPath?: string
+  /** Optional 64-char SHA-256 hex of normalizeContentForHash(SKILL.md) for unambiguous local-skill matching. */
+  readonly contentHash?: string
   readonly kind: CatalogItemKind
   readonly invocations: number
   readonly sessions: number
@@ -1016,7 +1020,7 @@ export interface ExternalIngestRequest {
 
 export type OrgRole = "owner" | "member"
 export type OrgSyncStatus = "idle" | "queued" | "syncing" | "ready" | "error"
-export type OrgCatalogSourceFilter = "all" | "org_repo" | "observed"
+export type OrgCatalogSourceFilter = "all" | "org_repo" | "shared"
 
 export interface OrganizationSummary {
   readonly id: string

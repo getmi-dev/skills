@@ -496,7 +496,9 @@ export function computeStats(dataset: CollectorDataset, options: StatsOptions = 
       if (run >= LOOP_RUN) loops = true
 
       const label = toolLabel(info.canonical, tool.name, tool.input, directory)
-      if (tool.permission?.effect === "deny") denied.add(label, session.id)
+      if (tool.permission?.effect === "deny" || (tool.status === "error" && tool.errorType === "permission")) {
+        denied.add(label, session.id)
+      }
       if (tool.permission && !tool.permission.rule) {
         prompts++
         asked.add(label, session.id)
@@ -1330,7 +1332,7 @@ function renderHeader(f: Formatter, stats: Stats): boolean {
     const srcText = activeSources
       .map((s) => `${s.source} (${s.sessions}${s.skippedDuplicates ? `, ${s.skippedDuplicates} deduped` : ""})`)
       .join(", ")
-    f.out.push(`Sources: ${srcText}${stats.hasMiEnrichment ? " · mi.db enriched" : ""}.`)
+    f.out.push(`Sources: ${srcText}.`)
   }
   if (stats.turns === 0) {
     f.out.push("", "No agent turns in this period.")

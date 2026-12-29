@@ -6,7 +6,14 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import os from "node:os"
 import path from "node:path"
 import ini from "ini"
-import { findSimilarDocs, parseFrontmatter, slugify, type CatalogItemKind, type SimilarityMatch } from "@mi-share/shared"
+import {
+  findSimilarDocs,
+  normalizeContentForHash,
+  parseFrontmatter,
+  slugify,
+  type CatalogItemKind,
+  type SimilarityMatch,
+} from "@mi-share/shared"
 
 export type LocalArtifactOrigin = "project" | "shared" | "harness"
 
@@ -21,6 +28,7 @@ export interface LocalSkillRecord {
   readonly filePath: string
   readonly realPath: string
   readonly contentHash: string
+  readonly normalizedContentHash?: string
   readonly content: string
   readonly githubRepo?: string
   readonly githubPath?: string
@@ -259,6 +267,10 @@ function hashContent(content: string): string {
   return createHash("sha256").update(content).digest("hex").slice(0, 16)
 }
 
+function hashNormalizedContent(content: string): string {
+  return createHash("sha256").update(normalizeContentForHash(content)).digest("hex")
+}
+
 function scanSkillDir(
   dir: string,
   origin: LocalArtifactOrigin,
@@ -320,6 +332,7 @@ function scanSkillDir(
       filePath: skillFile,
       realPath,
       contentHash: hashContent(content),
+      normalizedContentHash: hashNormalizedContent(content),
       content,
       ...(githubRepo ? { githubRepo } : {}),
       ...(githubPath ? { githubPath } : {}),
@@ -369,6 +382,7 @@ function scanAgentDir(dir: string, origin: LocalArtifactOrigin, seenRealPaths: S
       filePath: file,
       realPath,
       contentHash: hashContent(content),
+      normalizedContentHash: hashNormalizedContent(content),
       content,
       ...(gitInfo.githubRepo ? { githubRepo: gitInfo.githubRepo } : {}),
       ...(gitInfo.githubPath ? { githubPath: gitInfo.githubPath } : {}),
@@ -425,6 +439,7 @@ function scanRuleDir(
       filePath: file,
       realPath,
       contentHash: hashContent(content),
+      normalizedContentHash: hashNormalizedContent(content),
       content,
       ...(gitInfo.githubRepo ? { githubRepo: gitInfo.githubRepo } : {}),
       ...(gitInfo.githubPath ? { githubPath: gitInfo.githubPath } : {}),
@@ -546,6 +561,7 @@ export function discoverLocalSkills(options: DiscoverSkillsOptions = {}): LocalS
         filePath: r.file,
         realPath,
         contentHash: hashContent(content),
+        normalizedContentHash: hashNormalizedContent(content),
         content,
         ...(gitInfo.githubRepo ? { githubRepo: gitInfo.githubRepo } : {}),
         ...(gitInfo.githubPath ? { githubPath: gitInfo.githubPath } : {}),

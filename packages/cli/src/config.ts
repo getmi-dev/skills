@@ -1,4 +1,4 @@
-// Local config & auth storage for `mi-share` CLI (~/.config/mi-share/config.json & auth.json mode 0600).
+// Local config & auth storage for `skills` CLI (~/.config/mi-skills/config.json & auth.json mode 0600).
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -114,7 +114,7 @@ export function defaultNotificationsConfig(): NotificationsConfig {
 }
 
 export function configDir(homeDir = os.homedir()): string {
-  return path.join(homeDir, ".config", "mi-share")
+  return path.join(homeDir, ".config", "mi-skills")
 }
 
 function sanitizeAutoSync(raw: unknown): AutoSyncConfig | undefined {

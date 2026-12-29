@@ -499,7 +499,7 @@ export function generateShellHook(shell: ShellDialect): string {
   if (shell === "bash") {
     return `# Skills non-blocking notification hook (add to ~/.bashrc)
 _mi_share_notify_hook() {
-  local stamp="\${XDG_CACHE_HOME:-\$HOME/.cache}/mi-share-notify.stamp"
+  local stamp="\${XDG_CACHE_HOME:-\$HOME/.cache}/mi-skills-notify.stamp"
   local now
   now=$(date +%s 2>/dev/null || echo 0)
   local prev=0
@@ -519,7 +519,7 @@ PROMPT_COMMAND="_mi_share_notify_hook\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}"
   if (shell === "zsh") {
     return `# Skills non-blocking notification hook (add to ~/.zshrc)
 _mi_share_notify_hook() {
-  local stamp="\${XDG_CACHE_HOME:-\$HOME/.cache}/mi-share-notify.stamp"
+  local stamp="\${XDG_CACHE_HOME:-\$HOME/.cache}/mi-skills-notify.stamp"
   local now=\${EPOCHSECONDS:-\$(date +%s)}
   local prev=0
   [[ -f "$stamp" ]] && prev=\$(<"$stamp")
@@ -539,7 +539,7 @@ add-zsh-hook precmd _mi_share_notify_hook
   return `# Skills non-blocking notification hook (add to ~/.config/fish/config.fish)
 function _mi_share_notify_hook --on-event fish_prompt
   set -l cache_dir (set -q XDG_CACHE_HOME; and echo $XDG_CACHE_HOME; or echo $HOME/.cache)
-  set -l stamp "$cache_dir/mi-share-notify.stamp"
+  set -l stamp "$cache_dir/mi-skills-notify.stamp"
   set -l now (date +%s)
   set -l prev 0
   if test -f "$stamp"
