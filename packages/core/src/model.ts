@@ -121,6 +121,18 @@ export interface CollectorDataset {
   readonly hasMiEnrichment: boolean
 }
 
+export interface CollectProgressEvent {
+  readonly phase: "start" | "item" | "done"
+  readonly source: string
+  readonly sourceIndex?: number
+  readonly sourceTotal?: number
+  readonly completed?: number
+  readonly total?: number
+  readonly sessions?: number
+  readonly turns?: number
+  readonly error?: string
+}
+
 export interface CollectOptions {
   /** Only include turns/sessions active on or after this epoch ms timestamp. */
   readonly since?: number
@@ -130,6 +142,8 @@ export interface CollectOptions {
   readonly homeDir?: string
   /** Limit collection to specific sources (e.g. ["claude", "codex"]). */
   readonly sources?: ReadonlyArray<string>
+  /** Optional progress callback invoked per collector and per parsed log/session. */
+  readonly onProgress?: (event: CollectProgressEvent) => void
 }
 
 export interface CollectorOutput {

@@ -35,22 +35,33 @@ export function collectCopilot(options: CollectOptions = {}): CollectorOutput {
   const since = options.since ?? 0
   const sessions: NormalizedSession[] = []
 
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
+  const dirEntries = entries.filter((entry) => entry.isDirectory())
+  for (let i = 0; i < dirEntries.length; i++) {
+    const entry = dirEntries[i]!
     const dir = path.join(root, entry.name)
+    let skip = false
     try {
       if (since > 0 && statSync(dir).mtimeMs < since) {
         const wsPath = path.join(dir, "workspace.yaml")
-        if (!existsSync(wsPath) || statSync(wsPath).mtimeMs < since) continue
+        if (!existsSync(wsPath) || statSync(wsPath).mtimeMs < since) skip = true
       }
     } catch {
-      continue
+      skip = true
     }
 
-    const session = parseCopilotSessionDir(dir, entry.name, since)
-    if (!session) continue
-    if (!matchesDirectoryFilter(session.directory, options.directory, session.project)) continue
-    sessions.push(session)
+    if (!skip) {
+      const session = parseCopilotSessionDir(dir, entry.name, since)
+      if (session && matchesDirectoryFilter(session.directory, options.directory, session.project)) {
+        sessions.push(session)
+      }
+    }
+    options.onProgress?.({
+      phase: "item",
+      source: "copilot",
+      completed: i + 1,
+      total: dirEntries.length,
+      sessions: sessions.length,
+    })
   }
 
   return { source: "copilot", sessions }

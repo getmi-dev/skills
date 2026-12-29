@@ -4,14 +4,15 @@ import type { CommunityBenchmarksResponse } from "@mi-share/shared"
 import {
   ALL_COLLECTOR_SOURCES,
   buildUploadPayload,
+  collectAllHarnesses,
   compareStatsToBenchmarks,
+  computeStats,
   discoverLocalSkills,
   formatBenchmarkComparison,
   formatStats,
   formatStatsTab,
   formatUploadPreview,
   parsePeriod,
-  readStats,
   type BenchmarkComparison,
   type BenchmarkFormat,
   type StatsFormat,
@@ -20,6 +21,14 @@ import {
 import pkg from "../package.json"
 import { loadConfig, resolveServerUrl } from "./config"
 import { collectOfflineNotices, formatTerminalNotices } from "./notify"
+import {
+  createCollectProgressUpdater,
+  createProgressTracker,
+  formatCount,
+  shortServerLabel,
+  summarizeCollectorDataset,
+  summarizeInventory,
+} from "./progress"
 
 const FORMATS = ["text", "md", "json"] as const
 type Format = (typeof FORMATS)[number]
@@ -133,20 +142,42 @@ export async function runStats(argv: string[], cwd = process.cwd(), options: Cli
         .filter(Boolean)
     : undefined
 
-  const stats = readStats({
+  const progress = createProgressTracker({ enabled: values.format !== "json" })
+
+  const collectStep = progress.start("Scanning harnesses")
+  const dataset = collectAllHarnesses({
+    ...(since !== undefined ? { since } : {}),
+    ...(directory ? { directory } : {}),
+    ...(sources?.length ? { sources } : {}),
+    ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+    onProgress: createCollectProgressUpdater(collectStep),
+  })
+  collectStep.succeed(summarizeCollectorDataset(dataset), "Scanned harnesses")
+
+  const computeStep = progress.start("Computing analytics", values["no-diff-kept"] ? values.period : `${values.period} · git diff-kept`)
+  const stats = computeStats(dataset, {
     ...(since !== undefined ? { since } : {}),
     ...(directory ? { directory } : {}),
     ...(sources?.length ? { sources } : {}),
     ...(options.homeDir ? { homeDir: options.homeDir } : {}),
     checkDiffKept: !values["no-diff-kept"],
+    onDiffKeptProgress: (done, total) => {
+      computeStep.update({ detail: "git diff-kept", completed: done, total, unit: "repos" })
+    },
   })
+  const diffNote = stats.quality.diffKept
+    ? ` · ${formatCount(stats.quality.diffKept.checked)} diff-kept checks`
+    : ""
+  computeStep.succeed(`${formatCount(stats.turns)} turns${diffNote}`, `Computed ${values.period} analytics`)
 
   if (values["upload-preview"]) {
     const cfg = loadConfig(options.homeDir)
+    const invStep = progress.start("Scanning local inventory")
     const inventory = discoverLocalSkills({
       ...(directory ? { directory } : {}),
       ...(options.homeDir ? { homeDir: options.homeDir } : {}),
     })
+    invStep.succeed(summarizeInventory(inventory), "Local inventory")
     const mode = values.attributed ? "attributed" : values.anonymous ? "anonymous" : cfg.defaultMode
     const { payload, scan, invariants } = buildUploadPayload(stats, inventory, {
       mode,
@@ -157,6 +188,7 @@ export async function runStats(argv: string[], cwd = process.cwd(), options: Cli
       ...(cfg.machineLabel ? { machineLabel: cfg.machineLabel } : {}),
       clientVersion: pkg.version,
     })
+    progress.finish()
     if (values.format === "json") {
       process.stdout.write(`${JSON.stringify({ scan, invariants, payload }, null, 2)}\n`)
     } else {
@@ -172,6 +204,7 @@ export async function runStats(argv: string[], cwd = process.cwd(), options: Cli
     const cfg = loadConfig(options.homeDir)
     const server = resolveServerUrl(cfg, values.server)
     const weeks = weeksFromSince(since, stats.until)
+    const benchStep = progress.start("Fetching community benchmarks", shortServerLabel(server))
     const fetched = await fetchCommunityBenchmarks(server, weeks, options.fetchFn ?? fetch)
     if (fetched.ok) {
       const inventory = discoverLocalSkills({
@@ -179,10 +212,14 @@ export async function runStats(argv: string[], cwd = process.cwd(), options: Cli
         ...(options.homeDir ? { homeDir: options.homeDir } : {}),
       })
       comparison = compareStatsToBenchmarks(stats, fetched.data, inventory)
+      benchStep.succeed(`${weeks}w window · ${shortServerLabel(server)}`, "Fetched community benchmarks")
     } else {
       benchmarkError = fetched.message
+      benchStep.warn("showing local results only", "Community benchmarks unavailable")
     }
   }
+
+  progress.finish()
 
   if (values.format === "json") {
     const output = values.compare

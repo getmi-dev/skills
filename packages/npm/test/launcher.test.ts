@@ -3,7 +3,14 @@ import { spawnSync } from "node:child_process"
 import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { parseExpectedSha256, resolveCacheDir, resolveTarget, sha256Buffer } from "../bin/skills.mjs"
+import {
+  formatBytes,
+  formatDownloadProgressLine,
+  parseExpectedSha256,
+  resolveCacheDir,
+  resolveTarget,
+  sha256Buffer,
+} from "../bin/skills.mjs"
 
 describe("@getmi/skills npm launcher helpers", () => {
   test("resolves supported macOS and Linux targets", () => {
@@ -26,6 +33,24 @@ describe("@getmi/skills npm launcher helpers", () => {
     const sums = `${digest}  skills-0.1.0-linux-x64.tar.gz\n0000000000000000000000000000000000000000000000000000000000000000  other.tar.gz\n`
     expect(parseExpectedSha256(sums, "skills-0.1.0-linux-x64.tar.gz")).toBe(digest)
     expect(parseExpectedSha256(sums, "missing.tar.gz")).toBeNull()
+  })
+
+  test("formats download byte counts and progress bars cleanly", () => {
+    expect(formatBytes(512)).toBe("512 B")
+    expect(formatBytes(2048)).toBe("2.0 KB")
+    expect(formatBytes(18.2 * 1024 * 1024)).toBe("18.2 MB")
+
+    const line = formatDownloadProgressLine(
+      "@getmi/skills v0.2.1 (linux-arm64)",
+      18 * 1024 * 1024,
+      28 * 1024 * 1024,
+      3100,
+      { frame: 0, color: false, width: 10 },
+    )
+    expect(line).toContain("⠋ @getmi/skills v0.2.1 (linux-arm64)")
+    expect(line).toContain("64%")
+    expect(line).toContain("18.0 MB / 28.0 MB")
+    expect(line).toContain("3.1s")
   })
 
   test("runs main() when invoked through an npx/bunx-style symlink", () => {

@@ -107,11 +107,19 @@ function collectOpenCodeV2(db: Database, hasParts: boolean, options: CollectOpti
     : undefined
 
   const sessions: NormalizedSession[] = []
-  for (const sRow of sessionRows) {
-    if (!matchesDirectoryFilter(sRow.directory, options.directory)) continue
+  const onProgress = options.onProgress
+  for (let i = 0; i < sessionRows.length; i++) {
+    const sRow = sessionRows[i]!
+    if (!matchesDirectoryFilter(sRow.directory, options.directory)) {
+      if (onProgress) onProgress({ phase: "item", source: "opencode", completed: i + 1, total: sessionRows.length, sessions: sessions.length })
+      continue
+    }
 
     const msgs = msgQuery.all(sRow.id)
-    if (msgs.length === 0) continue
+    if (msgs.length === 0) {
+      if (onProgress) onProgress({ phase: "item", source: "opencode", completed: i + 1, total: sessionRows.length, sessions: sessions.length })
+      continue
+    }
 
     const partsByMsg = new Map<string, OpenCodePartRow[]>()
     if (partQuery) {
@@ -124,7 +132,10 @@ function collectOpenCodeV2(db: Database, hasParts: boolean, options: CollectOpti
 
     const sessionId = `opencode:${sRow.id}`
     const turns = buildOpenCodeTurns(sessionId, sRow, msgs, partsByMsg).filter((t) => t.startedAt >= since)
-    if (turns.length === 0) continue
+    if (turns.length === 0) {
+      if (onProgress) onProgress({ phase: "item", source: "opencode", completed: i + 1, total: sessionRows.length, sessions: sessions.length })
+      continue
+    }
 
     const lastTurn = turns.at(-1)!
     const subagentRole = sRow.parent_id
@@ -147,6 +158,7 @@ function collectOpenCodeV2(db: Database, hasParts: boolean, options: CollectOpti
       updatedAt: sRow.time_updated,
       turns,
     })
+    if (onProgress) onProgress({ phase: "item", source: "opencode", completed: i + 1, total: sessionRows.length, sessions: sessions.length })
   }
   return sessions
 }
@@ -328,10 +340,18 @@ function collectOpenCodeV1(db: Database, hasParts: boolean, options: CollectOpti
     : undefined
 
   const sessions: NormalizedSession[] = []
-  for (const sRow of rows) {
-    if (!matchesDirectoryFilter(sRow.directory, options.directory)) continue
+  const onProgress = options.onProgress
+  for (let i = 0; i < rows.length; i++) {
+    const sRow = rows[i]!
+    if (!matchesDirectoryFilter(sRow.directory, options.directory)) {
+      if (onProgress) onProgress({ phase: "item", source: "opencode", completed: i + 1, total: rows.length, sessions: sessions.length })
+      continue
+    }
     const rawMsgs = msgQuery.all(sRow.id)
-    if (rawMsgs.length === 0) continue
+    if (rawMsgs.length === 0) {
+      if (onProgress) onProgress({ phase: "item", source: "opencode", completed: i + 1, total: rows.length, sessions: sessions.length })
+      continue
+    }
 
     const normalizedMsgs: OpenCodeMsgRow[] = rawMsgs.map((m) => {
       let role = "assistant"
@@ -368,7 +388,10 @@ function collectOpenCodeV1(db: Database, hasParts: boolean, options: CollectOpti
       time_updated: sRow.time_updated,
     }
     const turns = buildOpenCodeTurns(sessionId, fakeV2, normalizedMsgs, partsByMsg).filter((t) => t.startedAt >= since)
-    if (turns.length === 0) continue
+    if (turns.length === 0) {
+      if (onProgress) onProgress({ phase: "item", source: "opencode", completed: i + 1, total: rows.length, sessions: sessions.length })
+      continue
+    }
 
     sessions.push({
       id: sessionId,
@@ -383,6 +406,7 @@ function collectOpenCodeV1(db: Database, hasParts: boolean, options: CollectOpti
       updatedAt: sRow.time_updated,
       turns,
     })
+    if (onProgress) onProgress({ phase: "item", source: "opencode", completed: i + 1, total: rows.length, sessions: sessions.length })
   }
   return sessions
 }

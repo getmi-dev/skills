@@ -7,6 +7,7 @@ import { parseArgs } from "node:util"
 import type { CliVersionMetaResponse } from "@mi-share/shared"
 import pkg from "../package.json"
 import { defaultAutoUpdateConfig, loadConfig, resolveServerUrl, saveConfig, type MiShareConfig } from "./config"
+import { createProgressTracker, shortServerLabel } from "./progress"
 
 export const UPDATE_HELP = `mi-share update [options]
 mi-share update auto <on|off|status> [--interval-hours <n>]
@@ -410,6 +411,10 @@ export async function runUpdate(argv: string[], options: UpdateOptions = {}): Pr
 
   // ── `mi-share update --check [--server <url>]` ────────────────────────────
   if (values.check || sub === "check") {
+    const cfg = loadConfig(options.homeDir)
+    const server = resolveServerUrl(cfg, values.server)
+    const progress = createProgressTracker({ enabled: !values.json })
+    const checkStep = progress.start("Checking for CLI updates", shortServerLabel(server))
     const result = await checkCliUpdate({
       homeDir: options.homeDir,
       server: values.server,
@@ -419,6 +424,8 @@ export async function runUpdate(argv: string[], options: UpdateOptions = {}): Pr
     })
 
     if (!result.ok) {
+      checkStep.fail(result.message)
+      progress.finish()
       if (values.json) {
         stdout(`${JSON.stringify(result, null, 2)}\n`)
       } else {
@@ -426,6 +433,14 @@ export async function runUpdate(argv: string[], options: UpdateOptions = {}): Pr
       }
       return 1
     }
+
+    checkStep.succeed(
+      result.updateAvailable
+        ? `v${result.currentVersion} -> v${result.latestVersion}`
+        : `v${result.currentVersion} (up to date)`,
+      "Checked for CLI updates",
+    )
+    progress.finish()
 
     if (values.json) {
       stdout(`${JSON.stringify(result, null, 2)}\n`)

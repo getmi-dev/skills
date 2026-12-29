@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process"
 import { parseArgs } from "node:util"
 import {
+  collectAllHarnesses,
+  computeStats,
   discoverLocalSkills,
   parsePeriod,
-  readStats,
   type LocalSkillInventory,
   type Stats,
 } from "@mi-share/core"
@@ -23,6 +24,14 @@ import {
   resolveEnvServer,
   resolveServerUrl,
 } from "./config"
+import {
+  createCollectProgressUpdater,
+  createProgressTracker,
+  formatCount,
+  shortServerLabel,
+  summarizeCollectorDataset,
+  summarizeInventory,
+} from "./progress"
 
 export const TRY_HELP = `skills try [options]
 
@@ -297,29 +306,52 @@ export async function runTry(argv: string[], cwd = process.cwd(), options: RunTr
   }
   const weeks = since !== undefined ? Math.max(1, Math.min(52, Math.round((nowMs - since) / (7 * 86_400_000)) || 1)) : 4
 
-  if (!values.json) {
+  const progress = createProgressTracker({ enabled: !values.json && !values["dry-run"] })
+  if (!values.json && !progress.enabled) {
     console.error(`Scanning local coding agent logs (${periodStr})...`)
   }
 
-  const stats =
-    options.statsOverride ??
-    readStats({
+  let stats: Stats
+  if (options.statsOverride) {
+    stats = options.statsOverride
+  } else {
+    const collectStep = progress.start(`Scanning harnesses (${periodStr})`)
+    const dataset = collectAllHarnesses({
+      since,
+      homeDir: options.homeDir,
+      onProgress: createCollectProgressUpdater(collectStep, "Scanning harnesses"),
+    })
+    collectStep.succeed(summarizeCollectorDataset(dataset), "Scanned harnesses")
+
+    const computeStep = progress.start("Computing snapshot metrics", values["no-diff-kept"] ? periodStr : `${periodStr} · git diff-kept`)
+    stats = computeStats(dataset, {
       since,
       now: nowMs,
       homeDir: options.homeDir,
       checkDiffKept: !values["no-diff-kept"],
+      onDiffKeptProgress: (done, total) => {
+        computeStep.update({ detail: "git diff-kept", completed: done, total, unit: "repos" })
+      },
     })
+    computeStep.succeed(`${formatCount(stats.turns)} turns across ${formatCount(stats.sessions)} sessions`, "Computed metrics")
+  }
 
-  const inventory =
-    options.inventoryOverride ??
-    discoverLocalSkills({
+  let inventory: LocalSkillInventory
+  if (options.inventoryOverride) {
+    inventory = options.inventoryOverride
+  } else {
+    const invStep = progress.start("Scanning local inventory")
+    inventory = discoverLocalSkills({
       directory: cwd,
       homeDir: options.homeDir,
     })
+    invStep.succeed(summarizeInventory(inventory), "Local inventory")
+  }
 
   const requestBody = buildCompareSnapshotRequest(stats, inventory, weeks, pkg.version)
   const scan = scanIngestPayload(requestBody)
   if (!scan.ok) {
+    progress.finish()
     console.error("Privacy scanner blocked snapshot upload before sending:")
     for (const f of scan.findings) {
       console.error(`  - [${f.code}] ${f.field ?? "payload"}: ${f.message}`)
@@ -328,6 +360,7 @@ export async function runTry(argv: string[], cwd = process.cwd(), options: RunTr
   }
 
   if (values["dry-run"]) {
+    progress.finish()
     console.log(JSON.stringify(requestBody, null, 2))
     return 0
   }
@@ -337,6 +370,7 @@ export async function runTry(argv: string[], cwd = process.cwd(), options: RunTr
   const token = resolveAuthToken(options.homeDir)
   const fetchImpl = options.fetchFn ?? fetch
 
+  const uploadStep = progress.start("Uploading sanitized snapshot", shortServerLabel(server))
   let res: Response
   try {
     res = await fetchImpl(`${server}/api/v1/compare/snapshots`, {
@@ -352,6 +386,8 @@ export async function runTry(argv: string[], cwd = process.cwd(), options: RunTr
         : {}),
     })
   } catch (error) {
+    uploadStep.fail(error instanceof Error ? error.message : String(error))
+    progress.finish()
     console.error(`Could not reach Skills at ${server}: ${error instanceof Error ? error.message : String(error)}`)
     if (!values.server && !resolveEnvServer() && cfg.server !== DEFAULT_SERVER_URL) {
       console.error(
@@ -363,9 +399,14 @@ export async function runTry(argv: string[], cwd = process.cwd(), options: RunTr
 
   const data = (await res.json().catch(() => ({}))) as Partial<CompareSnapshotResponse> & { error?: string }
   if (!res.ok || !data.url || !data.id) {
+    uploadStep.fail(`HTTP ${res.status}`)
+    progress.finish()
     console.error(`Upload failed (${res.status}): ${data.error ?? "unexpected response"}`)
     return 1
   }
+
+  uploadStep.succeed(shortServerLabel(server), "Uploaded comparison snapshot")
+  progress.finish({ blankLine: false })
 
   if (values.json) {
     console.log(JSON.stringify(data, null, 2))

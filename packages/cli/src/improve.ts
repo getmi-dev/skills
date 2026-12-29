@@ -2,17 +2,18 @@ import path from "node:path"
 import { parseArgs } from "node:util"
 import {
   ALL_COLLECTOR_SOURCES,
+  analyzeImprove,
   applyImproveProposal,
   buildBenchmarkImproveProposals,
   buildInvestigationPrompt,
+  collectAllHarnesses,
   compareStatsToBenchmarks,
+  computeStats,
   discoverLocalSkills,
   formatBenchmarkComparison,
   formatImproveReport,
   launchInteractiveAgent,
   parsePeriod,
-  readImprove,
-  readStats,
   type BenchmarkComparison,
   type BenchmarkFormat,
   type ImproveFormat,
@@ -20,6 +21,14 @@ import {
   type ImproveScope,
 } from "@mi-share/core"
 import { loadConfig, resolveServerUrl } from "./config"
+import {
+  createCollectProgressUpdater,
+  createProgressTracker,
+  formatCount,
+  shortServerLabel,
+  summarizeCollectorDataset,
+  type ProgressStep,
+} from "./progress"
 import { fetchCommunityBenchmarks, type CliFetchOptions } from "./stats"
 
 const FORMATS = ["text", "md", "json"] as const
@@ -91,7 +100,23 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
         .filter(Boolean)
     : undefined
 
-  let report: ImproveReport = await readImprove({
+  const progress = createProgressTracker({ enabled: values.format !== "json" })
+
+  const collectStep = progress.start("Scanning harnesses")
+  const dataset = collectAllHarnesses({
+    ...(since !== undefined ? { since } : {}),
+    ...(directory ? { directory } : {}),
+    ...(sources?.length ? { sources } : {}),
+    ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+    onProgress: createCollectProgressUpdater(collectStep),
+  })
+  collectStep.succeed(summarizeCollectorDataset(dataset), "Scanned harnesses")
+
+  let analyzeStep: ProgressStep | null = null
+  let prStep: ProgressStep | null = null
+  let aiStep: ProgressStep | null = null
+
+  let report: ImproveReport = await analyzeImprove(dataset, {
     ...(since !== undefined ? { since } : {}),
     ...(directory ? { directory } : {}),
     baseDir,
@@ -102,6 +127,37 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
     includeApplied: Boolean(values.apply),
     ai: values.ai,
     ...(values.harness ? { harnessSpec: values.harness } : {}),
+    onImproveProgress: (ev) => {
+      if (ev.phase === "analyze_start") {
+        analyzeStep = progress.start("Mining workflow patterns", values.period)
+      } else if (ev.phase === "analyze_done") {
+        analyzeStep?.succeed(
+          `${formatCount(ev.sessions ?? 0)} sessions, ${formatCount(ev.proposals ?? 0)} proposals`,
+          "Mined workflow patterns",
+        )
+        analyzeStep = null
+      } else if (ev.phase === "pr_start") {
+        prStep = progress.start("Fetching merged PR review comments", "gh")
+      } else if (ev.phase === "pr_done") {
+        prStep?.succeed(
+          ev.prComments ? `${formatCount(ev.prComments)} human review comments` : (ev.detail ?? "0 comments"),
+          "Mined PR reviews",
+        )
+        prStep = null
+      } else if (ev.phase === "ai_start") {
+        aiStep = progress.start("Synthesizing improvements with AI", ev.harness ?? "auto harness")
+      } else if (ev.phase === "ai_done") {
+        if (ev.detail) {
+          aiStep?.warn(ev.detail, "AI synthesis")
+        } else {
+          aiStep?.succeed(
+            `${ev.harness ?? "harness"} · ${formatCount(ev.proposals ?? 0)} proposals`,
+            "Synthesized with AI",
+          )
+        }
+        aiStep = null
+      }
+    },
   })
 
   let comparison: BenchmarkComparison | null = null
@@ -111,9 +167,10 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
     const cfg = loadConfig(options.homeDir)
     const server = resolveServerUrl(cfg, values.server)
     const weeks = weeksFromSince(since, report.until)
+    const benchStep = progress.start("Fetching community benchmarks", shortServerLabel(server))
     const fetched = await fetchCommunityBenchmarks(server, weeks, options.fetchFn ?? fetch)
     if (fetched.ok) {
-      const stats = readStats({
+      const stats = computeStats(dataset, {
         ...(since !== undefined ? { since } : {}),
         ...(directory ? { directory } : {}),
         ...(sources?.length ? { sources } : {}),
@@ -132,10 +189,14 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
           report = { ...report, proposals: [...report.proposals, ...added] }
         }
       }
+      benchStep.succeed(`${weeks}w window · ${shortServerLabel(server)}`, "Fetched community benchmarks")
     } else {
       benchmarkError = fetched.message
+      benchStep.warn("showing local results only", "Community benchmarks unavailable")
     }
   }
+
+  progress.finish()
 
   if (values.agent) {
     const prompt = buildInvestigationPrompt(report, { scope, directory: baseDir })

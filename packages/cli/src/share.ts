@@ -33,6 +33,14 @@ import {
   resolveServerUrl,
   saveConfig,
 } from "./config"
+import {
+  createCollectProgressUpdater,
+  createProgressTracker,
+  formatCount,
+  shortServerLabel,
+  summarizeCollectorDataset,
+  summarizeInventory,
+} from "./progress"
 
 export const SHARE_HELP = `skills share [options]
 
@@ -257,11 +265,16 @@ export async function runShare(
     saveConfig({ ...cfg, machineLabel }, homeDir)
   }
 
+  const progress = createProgressTracker({ enabled: format === "text" })
+
   const nowMs = options.nowMs ?? Date.now()
+  const invStep = progress.start("Scanning local inventory")
   const inventory = discoverLocalSkills({
     directory: cwd,
     ...(homeDir !== undefined ? { homeDir } : {}),
   })
+  invStep.succeed(summarizeInventory(inventory), "Local inventory")
+
   const deviceKeyPair = await loadOrCreateDeviceKeyPair(homeDir)
   const fetchImpl = options.fetchFn ?? fetch
 
@@ -281,6 +294,7 @@ export async function runShare(
       singleWeekMode = mapped.singleWeek
       weeksRequested = mapped.weeks
     } catch (error) {
+      progress.finish()
       console.error(`skills share: ${error instanceof Error ? error.message : String(error)}`)
       return 2
     }
@@ -301,34 +315,60 @@ export async function runShare(
   if (singleWeekMode) {
     // Collect a slightly wider history window (up to 8 weeks) so streaks stay accurate across week boundaries
     const streakLookbackMs = startOfIsoWeekUtc(nowMs) - 8 * 7 * 86_400_000
+    const collectStep = progress.start("Scanning harnesses")
     const dataset = collectAllHarnesses({
       since: streakLookbackMs,
       ...(homeDir !== undefined ? { homeDir } : {}),
+      onProgress: createCollectProgressUpdater(collectStep),
     })
+    collectStep.succeed(summarizeCollectorDataset(dataset), "Scanned harnesses")
+
+    const rollupStep = progress.start("Building weekly rollup", values.week ?? "current week")
     try {
       const entry = buildIsoWeekUploadPayload(dataset, inventory, {
         ...buildOpts,
         ...(values.week ? { week: values.week } : {}),
       })
       entries = [entry]
+      rollupStep.succeed(`${entry.week} · ${formatCount(entry.payload.turns)} turns`, "Built weekly rollup")
     } catch (error) {
+      rollupStep.fail(error instanceof Error ? error.message : String(error))
+      progress.finish()
       console.error(`skills share: ${error instanceof Error ? error.message : String(error)}`)
       return 2
     }
   } else {
     const oldestStartMs = startOfIsoWeekUtc(nowMs) - (weeksRequested - 1) * 7 * 86_400_000
     // Extra 4 weeks lookback for accurate streaks on the oldest backfilled week
+    const collectStep = progress.start("Scanning harnesses")
     const dataset = collectAllHarnesses({
       since: oldestStartMs - 4 * 7 * 86_400_000,
       ...(homeDir !== undefined ? { homeDir } : {}),
+      onProgress: createCollectProgressUpdater(collectStep),
+    })
+    collectStep.succeed(summarizeCollectorDataset(dataset), "Scanned harnesses")
+
+    const rollupStep = progress.start("Building weekly rollups", {
+      detail: `${weeksRequested}w window`,
+      completed: 0,
+      total: weeksRequested,
     })
     const backfilled = buildWeeklyBackfillPayloads(dataset, inventory, {
       ...buildOpts,
       weeks: weeksRequested,
+      onProgress: (ev) => {
+        rollupStep.update({
+          detail: ev.week,
+          completed: ev.completed,
+          total: ev.total,
+        })
+      },
     })
 
     if (backfilled.length === 0) {
+      rollupStep.succeed(`0 active weeks in last ${weeksRequested}w`, "Built weekly rollups")
       if (backfillExplicit) {
+        progress.finish()
         if (format === "json") {
           process.stdout.write(`${JSON.stringify({ ok: true, acceptedWeeks: 0, weeks: [] }, null, 2)}\n`)
         } else {
@@ -340,12 +380,18 @@ export async function runShare(
       entries = [buildIsoWeekUploadPayload(dataset, inventory, buildOpts)]
     } else {
       entries = backfilled
+      const totalTurns = entries.reduce((sum, e) => sum + e.payload.turns, 0)
+      rollupStep.succeed(
+        `${entries.length} active week${entries.length === 1 ? "" : "s"} · ${formatCount(totalTurns)} turns`,
+        "Built weekly rollups",
+      )
     }
   }
 
   // Client-side privacy + invariant gate BEFORE any network request
   const privacyFailed = entries.filter((e) => !e.scan.ok)
   if (privacyFailed.length > 0) {
+    progress.finish()
     console.error("skills share: upload blocked by client-side privacy scanner:")
     for (const e of privacyFailed) {
       for (const f of e.scan.findings) console.error(`  - [${e.week}:${f.code}] ${f.message}`)
@@ -355,6 +401,7 @@ export async function runShare(
 
   const invariantRejected = entries.filter((e) => e.invariants.action === "reject")
   if (invariantRejected.length > 0) {
+    progress.finish()
     console.error("skills share: upload blocked by client-side invariant validator:")
     for (const e of invariantRejected) {
       for (const f of e.invariants.findings) {
@@ -365,6 +412,7 @@ export async function runShare(
   }
 
   if (!values["dry-run"] && !token) {
+    progress.finish()
     console.error(
       "skills share: GitHub login is required to upload. Run `skills login` first (or set MI_SKILLS_API_KEY, or pass --dry-run).",
     )
@@ -373,6 +421,10 @@ export async function runShare(
 
   // Register Ed25519 device key first on live upload so we synchronize `prevRollupHash` with the server
   let prevHash: string | undefined = cfg.lastRollupHash
+  const signStep = progress.start(
+    !values["dry-run"] && token ? "Registering device & signing rollups" : "Signing & verifying rollups",
+    { detail: "Ed25519 hash chain", immediate: true },
+  )
   if (!values["dry-run"] && token) {
     const reg = await registerDeviceAndSyncChain(fetchImpl, server, token, deviceKeyPair, cfg.deviceId)
     if (reg.synced) {
@@ -385,16 +437,22 @@ export async function runShare(
     readonly entry: WeeklyBackfillEntry
     readonly payload: PublicStatsUploadPayload
   }> = []
-  for (const e of entries) {
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!
+    signStep.update({ detail: e.week, completed: i + 1, total: entries.length })
     const signed = await signRollupPayload(e.payload, deviceKeyPair, prevHash)
     const signedScan = scanIngestPayload(signed)
     if (!signedScan.ok) {
+      signStep.fail(`privacy scan failed on ${e.week}`)
+      progress.finish()
       console.error(`skills share: signed payload failed privacy scan on ${e.week}:`)
       for (const f of signedScan.findings) console.error(`  - [${f.code}] ${f.message}`)
       return 1
     }
     const signedInv = validateStatsInvariants(signed)
     if (signedInv.action === "reject") {
+      signStep.fail(`invariant check failed on ${e.week}`)
+      progress.finish()
       console.error(`skills share: signed payload failed invariant checks on ${e.week}:`)
       for (const f of signedInv.findings) {
         if (f.severity === "reject") console.error(`  - [${f.code}] ${f.message}`)
@@ -404,9 +462,14 @@ export async function runShare(
     signedEntries.push({ entry: e, payload: signed })
     prevHash = signed.attestation.payloadHash
   }
+  signStep.succeed(
+    `${signedEntries.length} rollup${signedEntries.length === 1 ? "" : "s"} · privacy & invariants passed`,
+    "Signed & verified",
+  )
 
   // ── Dry-run preview ────────────────────────────────────────────────────────
   if (values["dry-run"]) {
+    progress.finish()
     if (format === "json") {
       if (signedEntries.length === 1) {
         const only = signedEntries[0]!
@@ -457,11 +520,16 @@ export async function runShare(
     } catch {}
   }
 
+  const serverLabel = shortServerLabel(server)
   if (signedEntries.length === 1) {
     const only = signedEntries[0]!.payload
     const ingestUrl = orgSlug
       ? `${server}/api/v1/orgs/${encodeURIComponent(orgSlug)}/ingest`
       : `${server}/api/v1/ingest`
+    const uploadStep = progress.start(
+      `Uploading ${only.week} rollup`,
+      orgSlug ? `org ${orgSlug} on ${serverLabel}` : serverLabel,
+    )
     try {
       const res = await fetchImpl(ingestUrl, {
         method: "POST",
@@ -474,6 +542,8 @@ export async function runShare(
       })
       if (!res.ok) {
         const body = await res.text()
+        uploadStep.fail(`HTTP ${res.status}`)
+        progress.finish()
         console.error(`skills share: server returned HTTP ${res.status}: ${body.slice(0, 320)}`)
         return 1
       }
@@ -489,6 +559,11 @@ export async function runShare(
         profileUrl?: string
       }
       persistAfterUpload(data.payloadHash ?? only.attestation?.payloadHash)
+      uploadStep.succeed(
+        orgSlug ? `org ${orgSlug} · ${formatCount(only.turns)} turns` : `${serverLabel} · ${formatCount(only.turns)} turns`,
+        `Uploaded ${only.week}`,
+      )
+      progress.finish()
 
       if (format === "json") {
         process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
@@ -516,6 +591,8 @@ export async function runShare(
       }
       return 0
     } catch (error) {
+      uploadStep.fail(error instanceof Error ? error.message : String(error))
+      progress.finish()
       console.error(
         `skills share: could not reach ${server} (${error instanceof Error ? error.message : String(error)}). Run with --dry-run to inspect locally.`,
       )
@@ -533,9 +610,10 @@ export async function runShare(
     ? `${server}/api/v1/orgs/${encodeURIComponent(orgSlug)}/ingest/batch`
     : `${server}/api/v1/ingest/batch`
 
-  if (format === "text") {
-    process.stdout.write(formatBackfillPreview(entries, { weeksRequested, mode, hideCost }))
-  }
+  const uploadStep = progress.start(
+    `Uploading ${signedEntries.length} weekly rollups`,
+    orgSlug ? `org ${orgSlug} on ${serverLabel}` : serverLabel,
+  )
 
   try {
     const res = await fetchImpl(batchUrl, {
@@ -549,6 +627,8 @@ export async function runShare(
     })
     if (!res.ok) {
       const body = await res.text()
+      uploadStep.fail(`HTTP ${res.status}`)
+      progress.finish()
       console.error(`skills share: server returned HTTP ${res.status}: ${body.slice(0, 320)}`)
       return 1
     }
@@ -563,11 +643,20 @@ export async function runShare(
       results?: Array<{ week: string; quarantined?: boolean; quarantineReason?: string; trustTier?: number }>
     }
     persistAfterUpload(data.lastPayloadHash ?? prevHash)
+    const syncedWeeks = data.acceptedWeeks ?? signedEntries.length
+    uploadStep.succeed(
+      orgSlug ? `org ${orgSlug} on ${serverLabel}` : serverLabel,
+      `Synced ${syncedWeeks} week${syncedWeeks === 1 ? "" : "s"}`,
+    )
+    progress.finish()
 
     if (format === "json") {
       process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
       return 0
     }
+
+    process.stdout.write(formatBackfillPreview(entries, { weeksRequested, mode, hideCost }))
+    process.stdout.write("\n")
 
     const scopeMsg = orgSlug ? ` to private org ${orgSlug} on ${server}` : ` to ${server}`
     console.log(
@@ -589,6 +678,8 @@ export async function runShare(
     }
     return 0
   } catch (error) {
+    uploadStep.fail(error instanceof Error ? error.message : String(error))
+    progress.finish()
     console.error(
       `skills share: could not reach ${server} (${error instanceof Error ? error.message : String(error)}). Run with --dry-run to preview locally.`,
     )
@@ -635,6 +726,8 @@ export async function runStatus(
     return 2
   }
 
+  const progress = createProgressTracker({ enabled: format === "text" })
+
   const cfg = loadConfig(options.homeDir)
   const auth = loadAuth(options.homeDir)
   const token = resolveAuthToken(options.homeDir)
@@ -642,14 +735,21 @@ export async function runStatus(
   const server = resolveServerUrl(cfg, values.server)
   const clis = detectInstalledHarnesses()
   const since30d = parsePeriod("30d")
+
+  const collectStep = progress.start("Scanning 30d harness logs")
   const dataset = collectAllHarnesses({
     ...(since30d !== undefined ? { since: since30d } : {}),
     ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+    onProgress: createCollectProgressUpdater(collectStep, "Scanning 30d logs"),
   })
+  collectStep.succeed(summarizeCollectorDataset(dataset), "Scanned 30d harness logs")
+
+  const invStep = progress.start("Scanning local inventory")
   const inventory = discoverLocalSkills({
     directory: cwd,
     ...(options.homeDir ? { homeDir: options.homeDir } : {}),
   })
+  invStep.succeed(summarizeInventory(inventory), "Local inventory")
 
   let remoteCheck: {
     readonly reachable: boolean
@@ -661,6 +761,7 @@ export async function runStatus(
 
   if (values.verify) {
     const fetchFn = options.fetchFn ?? fetch
+    const verifyStep = progress.start("Verifying credentials", shortServerLabel(server))
     try {
       const headers: Record<string, string> = {
         accept: "application/json",
@@ -669,6 +770,7 @@ export async function runStatus(
       const res = await fetchFn(`${server}/api/v1/trust/status`, { headers })
       if (!res.ok) {
         remoteCheck = { reachable: true, authenticated: false, error: `HTTP ${res.status}` }
+        verifyStep.warn(`HTTP ${res.status}`, "Server verification")
       } else {
         const data = (await res.json()) as {
           authenticated?: boolean
@@ -680,14 +782,22 @@ export async function runStatus(
           ...(data.user?.handle ? { handle: data.user.handle } : {}),
           ...(data.user?.maxTrustTier !== undefined ? { maxTrustTier: data.user.maxTrustTier } : {}),
         }
+        if (remoteCheck.authenticated) {
+          verifyStep.succeed(`@${remoteCheck.handle ?? auth.handle ?? "user"}`, "Verified credentials")
+        } else {
+          verifyStep.warn("not authenticated", "Server verification")
+        }
       }
     } catch (error) {
       remoteCheck = {
         reachable: false,
         error: error instanceof Error ? error.message : String(error),
       }
+      verifyStep.fail(remoteCheck.error ?? "unreachable", "Server verification")
     }
   }
+
+  progress.finish()
 
   if (format === "json") {
     process.stdout.write(

@@ -46,6 +46,86 @@ export function sha256Buffer(buf) {
   return createHash("sha256").update(buf).digest("hex").toLowerCase()
 }
 
+export function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B"
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+export function formatDownloadProgressLine(label, receivedBytes, totalBytes, elapsedMs, options = {}) {
+  const spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+  const frame = spinnerFrames[(options.frame ?? 0) % spinnerFrames.length]
+  const color = Boolean(options.color)
+  const accent = color ? "\x1b[38;2;92;158;255m" : ""
+  const dim = color ? "\x1b[2m" : ""
+  const reset = color ? "\x1b[0m" : ""
+  const elapsed = elapsedMs >= 200 ? ` ${dim}${(elapsedMs / 1000).toFixed(1)}s${reset}` : ""
+
+  if (totalBytes > 0) {
+    const width = options.width ?? 12
+    const ratio = Math.max(0, Math.min(1, receivedBytes / totalBytes))
+    const filled = Math.round(ratio * width)
+    const empty = Math.max(0, width - filled)
+    const pct = Math.round(ratio * 100)
+    const filledStr = "━".repeat(filled)
+    const emptyStr = empty > 0 ? (filled > 0 && filled < width ? `╺${"─".repeat(empty - 1)}` : "─".repeat(empty)) : ""
+    const bar = color
+      ? `${filledStr ? `${accent}${filledStr}${reset}` : ""}${emptyStr ? `${dim}${emptyStr}${reset}` : ""}`
+      : `[${"=".repeat(filled)}${"-".repeat(empty)}]`
+    return `${accent}${frame}${reset} ${label} ${bar} ${dim}${pct}% (${formatBytes(receivedBytes)} / ${formatBytes(totalBytes)})${reset}${elapsed}`
+  }
+
+  return `${accent}${frame}${reset} ${label} ${dim}${formatBytes(receivedBytes)}${reset}${elapsed}`
+}
+
+async function readResponseWithProgress(res, label, stream = process.stderr, env = process.env) {
+  const interactive = Boolean(stream.isTTY) && env.TERM !== "dumb" && env.MI_SKILLS_NO_PROGRESS !== "1"
+  const color = interactive && !(env.NO_COLOR !== undefined && env.NO_COLOR !== "") && env.FORCE_COLOR !== "0"
+  const totalBytes = Number(res.headers.get("content-length") || 0)
+
+  if (!interactive || !res.body || typeof res.body.getReader !== "function") {
+    return Buffer.from(await res.arrayBuffer())
+  }
+
+  const reader = res.body.getReader()
+  const chunks = []
+  let receivedBytes = 0
+  let frame = 0
+  const startedAt = Date.now()
+  let lastDraw = 0
+
+  const draw = (force = false) => {
+    const now = Date.now()
+    if (!force && now - lastDraw < 80) return
+    lastDraw = now
+    const line = formatDownloadProgressLine(label, receivedBytes, totalBytes, now - startedAt, { frame: frame++, color })
+    stream.write(`\r\x1b[2K${line}`)
+  }
+
+  stream.write("\x1b[?25l")
+  draw(true)
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value) {
+        chunks.push(value)
+        receivedBytes += value.byteLength
+        draw(false)
+      }
+    }
+    const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1)
+    const green = color ? "\x1b[32m" : ""
+    const dim = color ? "\x1b[2m" : ""
+    const reset = color ? "\x1b[0m" : ""
+    stream.write(`\r\x1b[2K${green}✓${reset} Downloaded ${label} ${dim}· ${formatBytes(receivedBytes)}  ${elapsed}s${reset}\n`)
+    return Buffer.concat(chunks)
+  } finally {
+    stream.write("\x1b[?25h")
+  }
+}
+
 function readPackageVersion() {
   const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../package.json")
   const raw = JSON.parse(readFileSync(pkgPath, "utf8"))
@@ -83,8 +163,16 @@ async function ensureBinary(version, target, fetchFn = fetch) {
   let effectiveVersion = version
   let archiveName = `skills-${effectiveVersion}-${target}.tar.gz`
   let baseUrl = `https://github.com/${REPO}/releases/download/v${effectiveVersion}`
+  const interactive = Boolean(process.stderr.isTTY) && process.env.TERM !== "dumb" && process.env.MI_SKILLS_NO_PROGRESS !== "1"
+  const useColor = interactive && !(process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== "") && process.env.FORCE_COLOR !== "0"
 
-  process.stderr.write(`Downloading @getmi/skills v${effectiveVersion} (${target})...\n`)
+  if (!interactive) {
+    process.stderr.write(`Downloading @getmi/skills v${effectiveVersion} (${target})...\n`)
+  } else {
+    const accent = useColor ? "\x1b[38;2;92;158;255m" : ""
+    const reset = useColor ? "\x1b[0m" : ""
+    process.stderr.write(`\r\x1b[2K${accent}⠋${reset} Connecting to download @getmi/skills v${effectiveVersion} (${target})...`)
+  }
   let archiveRes = await fetchFn(`${baseUrl}/${archiveName}`, { redirect: "follow" })
 
   if (archiveRes.status === 404) {
@@ -94,18 +182,30 @@ async function ensureBinary(version, target, fetchFn = fetch) {
       archiveName = `skills-${effectiveVersion}-${target}.tar.gz`
       baseUrl = `https://github.com/${REPO}/releases/download/v${effectiveVersion}`
       const latestCached = path.join(cacheRoot, `v${effectiveVersion}-${target}`, "skills")
-      if (existsSync(latestCached)) return latestCached
+      if (existsSync(latestCached)) {
+        if (interactive) process.stderr.write("\r\x1b[2K")
+        return latestCached
+      }
       archiveRes = await fetchFn(`${baseUrl}/${archiveName}`, { redirect: "follow" })
     }
   }
 
   if (!archiveRes.ok) {
+    if (interactive) process.stderr.write("\r\x1b[2K")
     throw new Error(
       `Failed to download ${baseUrl}/${archiveName} (HTTP ${archiveRes.status}). Install via: brew install getmi-dev/tap/skills`,
     )
   }
 
-  const archiveBytes = Buffer.from(await archiveRes.arrayBuffer())
+  const label = `@getmi/skills v${effectiveVersion} (${target})`
+  const archiveBytes = await readResponseWithProgress(archiveRes, label)
+
+  const extractStart = Date.now()
+  if (interactive) {
+    const accent = useColor ? "\x1b[38;2;92;158;255m" : ""
+    const reset = useColor ? "\x1b[0m" : ""
+    process.stderr.write(`\r\x1b[2K${accent}⠋${reset} Verifying SHA-256 & extracting ${label}...`)
+  }
 
   // Verify SHA-256 against SHA256SUMS.txt when published with the release
   try {
@@ -116,6 +216,7 @@ async function ensureBinary(version, target, fetchFn = fetch) {
       if (expected) {
         const actual = sha256Buffer(archiveBytes)
         if (actual !== expected) {
+          if (interactive) process.stderr.write("\r\x1b[2K")
           throw new Error(`SHA-256 mismatch for ${archiveName} (expected ${expected}, got ${actual})`)
         }
       }
@@ -131,11 +232,13 @@ async function ensureBinary(version, target, fetchFn = fetch) {
 
     const tar = spawnSync("tar", ["-xzf", archivePath, "-C", tmpDir], { stdio: "pipe" })
     if (tar.status !== 0) {
+      if (interactive) process.stderr.write("\r\x1b[2K")
       throw new Error(`Failed to extract ${archiveName}: ${tar.stderr?.toString() || "tar error"}`)
     }
 
     const extractedBin = path.join(tmpDir, `skills-${effectiveVersion}-${target}`, "skills")
     if (!existsSync(extractedBin)) {
+      if (interactive) process.stderr.write("\r\x1b[2K")
       throw new Error(`Extracted archive did not contain expected binary at ${extractedBin}`)
     }
     chmodSync(extractedBin, 0o755)
@@ -149,6 +252,13 @@ async function ensureBinary(version, target, fetchFn = fetch) {
       // Cross-device rename fallback
       writeFileSync(finalBin, readFileSync(extractedBin))
       chmodSync(finalBin, 0o755)
+    }
+    if (interactive) {
+      const green = useColor ? "\x1b[32m" : ""
+      const dim = useColor ? "\x1b[2m" : ""
+      const reset = useColor ? "\x1b[0m" : ""
+      const elapsed = ((Date.now() - extractStart) / 1000).toFixed(1)
+      process.stderr.write(`\r\x1b[2K${green}✓${reset} Verified & cached ${label}  ${dim}${elapsed}s${reset}\n`)
     }
     return finalBin
   } finally {
