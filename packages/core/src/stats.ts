@@ -496,7 +496,9 @@ export function computeStats(dataset: CollectorDataset, options: StatsOptions = 
       if (run >= LOOP_RUN) loops = true
 
       const label = toolLabel(info.canonical, tool.name, tool.input, directory)
-      if (tool.permission?.effect === "deny") denied.add(label, session.id)
+      if (tool.permission?.effect === "deny" || (tool.status === "error" && tool.errorType === "permission")) {
+        denied.add(label, session.id)
+      }
       if (tool.permission && !tool.permission.rule) {
         prompts++
         asked.add(label, session.id)

@@ -201,4 +201,54 @@ describe("stats, improve, skills, and sanitized upload preview", () => {
     expect(withDevice.payload.deviceId).toBe(devA)
     expect(withDevice.payload.machineLabel).toBe("linux-desktop")
   })
+
+  test("counts native permission errors in friction.denied", () => {
+    const now = Date.now()
+    const dataset: CollectorDataset = {
+      sessions: [
+        {
+          id: "claude:s-perm",
+          source: "claude",
+          nativeId: "s-perm",
+          directory: "/tmp/demo",
+          harness: "claude",
+          model: "claude-sonnet-4-5",
+          createdAt: now - 5_000,
+          updatedAt: now - 1_000,
+          turns: [
+            {
+              sessionId: "claude:s-perm",
+              startedAt: now - 4_000,
+              endedAt: now - 2_000,
+              harness: "claude",
+              model: "claude-sonnet-4-5",
+              agent: "build",
+              outcome: "succeeded",
+              tools: [
+                {
+                  name: "Bash",
+                  input: { command: "rm -rf /tmp/x" },
+                  status: "error",
+                  errorType: "permission",
+                  errorMessage: "Permission denied",
+                },
+              ],
+              editedFiles: [],
+              tokens: { ...emptyTokens(), input: 1000, output: 100, uncachedInput: 1000 },
+              costUsd: 0.01,
+              costEstimated: false,
+              cacheEstimated: false,
+            },
+          ],
+        },
+      ],
+      lostTurns: [],
+      undoEvents: [],
+      sources: [{ source: "claude", sessions: 1, turns: 1, skippedDuplicates: 0 }],
+      hasMiEnrichment: false,
+    }
+
+    const stats = computeStats(dataset, { checkDiffKept: false })
+    expect(stats.friction.denied).toEqual([{ key: "rm -rf /tmp/x", count: 1, sessions: 1 }])
+  })
 })
