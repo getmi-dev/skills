@@ -19,6 +19,7 @@ yarn dlx @getmi/skills try
 ## Common commands
 
 ```sh
+npx @getmi/skills add owner/repo --skill <slug>
 npx @getmi/skills stats --period 7d
 npx @getmi/skills improve
 npx @getmi/skills list

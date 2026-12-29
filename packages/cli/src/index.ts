@@ -4,6 +4,7 @@ import { runAuto } from "./auto"
 import { runCard } from "./card"
 import { runImprove } from "./improve"
 import { runKeys } from "./keys"
+import { printSkillsLogo, shouldShowLogo } from "./logo"
 import { runClaim, runConfig, runOrgs } from "./manage"
 import { runMcp } from "./mcp"
 import { runNotify } from "./notify"
@@ -20,10 +21,11 @@ Usage:
   skills <command> [options]
 
 Discovery & Management:
+  add <target>      Install a skill, agent, or rule from GitHub owner/repo, local path, or slug (alias: \`install\`)
+  install <target>  Install a skill, agent, or rule by GitHub owner/repo, local path, or catalog slug
   search [query]    Search & filter community/org skills, agents & rules (alias: \`browse\`)
   browse [query]    Browse indexed community/org skills, agents & rules on Skills
   inspect <slug>    Inspect a local or remote skill, agent, or rule (with 4-layer security & telemetry)
-  install <target>  Install a skill, agent, or rule by catalog slug or GitHub owner/repo
   list              List discovered local skills, agents, rules, and MCP servers
   overlaps          Find overlapping or similar local skills, agents & rules
   diff <a> <b>      Compare two local or remote skills, agents, or rules line-by-line
@@ -59,6 +61,7 @@ Account & Utilities:
 Run \`skills <command> --help\` for command-specific options.`
 
 const DIRECT_SKILLS_SUBCOMMANDS = new Set([
+  "add",
   "search",
   "browse",
   "list",
@@ -73,6 +76,9 @@ const DIRECT_SKILLS_SUBCOMMANDS = new Set([
 
 export async function runCli(argv: string[], cwd = process.cwd()): Promise<number> {
   const [cmd, ...rest] = argv
+  if (shouldShowLogo(argv)) {
+    printSkillsLogo(pkg.version)
+  }
   if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
     console.log(ROOT_HELP)
     return 0
@@ -147,3 +153,15 @@ export { runKeys } from "./keys"
 export { runWebhooks } from "./webhooks"
 export { runMcp, handleMcpMessage } from "./mcp"
 export { runLogin, runLogout, runWhoami } from "./auth"
+export {
+  renderSkillsLogo,
+  renderShadowedBlockLogo,
+  resolveLogoProtocol,
+  resolveLogoColorDepth,
+  shouldShowLogo,
+  rasterizeSkillsLogo,
+  encodePng,
+  encodeKittyPng,
+  encodeITerm2Png,
+} from "./logo"
+export { parseInstallTarget, matchRequestedSkills, detectInstalledHarnesses, updateSkillLockfile } from "./install"
