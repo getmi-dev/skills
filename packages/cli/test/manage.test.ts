@@ -1,9 +1,19 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { generateDeviceKeyPair } from "@mi-share/core"
 import { runWhoami } from "../src/auth"
-import { loadConfig, resolveServerUrl, saveAuth } from "../src/config"
+import {
+  configDir,
+  deviceKeyPath,
+  loadAuth,
+  loadConfig,
+  loadDeviceKeyPair,
+  resolveServerUrl,
+  saveAuth,
+  saveDeviceKeyPair,
+} from "../src/config"
 import { runClaim, runConfig, runOrgs } from "../src/manage"
 
 const tempDirs: string[] = []
@@ -121,5 +131,23 @@ describe("skills CLI: config, claim, orgs, and whoami commands", () => {
       { method: "POST", url: "https://skills.getmi.dev/api/v1/orgs/acme/sync" },
       { method: "GET", url: "https://skills.getmi.dev/api/auth/me" },
     ])
+  })
+
+  test("stores config, auth, and device keys under ~/.config/mi-skills", async () => {
+    const home = makeTempHome()
+    expect(configDir(home)).toBe(path.join(home, ".config", "mi-skills"))
+
+    loadConfig(home)
+    expect(existsSync(path.join(configDir(home), "config.json"))).toBe(true)
+
+    saveAuth({ handle: "alice", accessToken: "tok_123" }, home)
+    expect(loadAuth(home)).toEqual({ handle: "alice", accessToken: "tok_123" })
+    const authFile = path.join(configDir(home), "auth.json")
+    expect(statSync(authFile).mode & 0o777).toBe(0o600)
+
+    const key = await generateDeviceKeyPair()
+    saveDeviceKeyPair(key, home)
+    expect(loadDeviceKeyPair(home)?.keyId).toBe(key.keyId)
+    expect(statSync(deviceKeyPath(home)).mode & 0o777).toBe(0o600)
   })
 })

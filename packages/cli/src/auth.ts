@@ -156,7 +156,7 @@ export async function runLogin(argv: string[], options: LoginOptions = {}): Prom
         } catch {}
 
         saveAuth({ handle, accessToken: data.access_token }, options.homeDir)
-        console.log(`Signed in as @${handle} (${displayName}). Credentials saved to ~/.config/mi-share/auth.json (0600).`)
+        console.log(`Signed in as @${handle} (${displayName}). Credentials saved to ~/.config/mi-skills/auth.json (0600).`)
         return 0
       }
 
@@ -192,7 +192,7 @@ export async function runLogin(argv: string[], options: LoginOptions = {}): Prom
 
 export function runLogout(homeDir?: string): number {
   saveAuth({}, homeDir)
-  console.log("Signed out. Cleared ~/.config/mi-share/auth.json.")
+  console.log("Signed out. Cleared ~/.config/mi-skills/auth.json.")
   return 0
 }
 

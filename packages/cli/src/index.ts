@@ -51,7 +51,7 @@ Account & Utilities:
   logout            Clear saved CLI credentials
   whoami            Verify active credentials against the Skills server
   status            Show detected harnesses, local 30d logs, inventory, device key & auth state
-  config            View or update local CLI configuration (~/.config/mi-share/config.json)
+  config            View or update local CLI configuration (~/.config/mi-skills/config.json)
   keys              Manage scoped personal API keys (\`mish_...\`) for custom app integrations
   webhooks          Manage outbound HMAC-SHA256 webhooks on Skills
   notify            Opt-in terminal, OSC 9, and desktop notifications + non-blocking shell hook

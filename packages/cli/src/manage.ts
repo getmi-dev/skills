@@ -43,7 +43,7 @@ Options:
 
 export const CONFIG_HELP = `skills config <subcommand> [options]
 
-View or update local CLI configuration (~/.config/mi-share/config.json).
+View or update local CLI configuration (~/.config/mi-skills/config.json).
 
 Subcommands:
   show                      Print current configuration (default)

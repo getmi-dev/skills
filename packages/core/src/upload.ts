@@ -25,7 +25,7 @@ import { computeStats, type Stats, type StatsGitRunner } from "./stats"
 export interface BuildUploadOptions extends UploadPrivacyOptions {
   /** ISO week override (defaults to current UTC ISO week). */
   readonly week?: string
-  /** Local random seed (stored locally in ~/.config/mi-share/, never uploaded directly). */
+  /** Local random seed (stored locally in ~/.config/mi-skills/, never uploaded directly). */
   readonly localSeed?: string
   /** Opaque random per-device hex ID (never hostname/MAC) for multi-machine weekly merging. */
   readonly deviceId?: string
