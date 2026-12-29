@@ -1,6 +1,6 @@
 {
   "name": "@getmi/skills",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Harness-agnostic analytics, workflow improvement, and skill/agent/rule discovery for Skills",
   "license": "MIT",
   "type": "module",
