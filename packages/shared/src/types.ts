@@ -1018,7 +1018,7 @@ export interface ExternalIngestRequest {
 
 export type OrgRole = "owner" | "member"
 export type OrgSyncStatus = "idle" | "queued" | "syncing" | "ready" | "error"
-export type OrgCatalogSourceFilter = "all" | "org_repo" | "observed"
+export type OrgCatalogSourceFilter = "all" | "org_repo" | "shared"
 
 export interface OrganizationSummary {
   readonly id: string
