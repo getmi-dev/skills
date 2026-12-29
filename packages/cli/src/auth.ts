@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process"
 import { parseArgs } from "node:util"
 import { loadAuth, loadConfig, resolveAuthToken, resolveServerUrl, saveAuth, saveConfig } from "./config"
+import { createProgressTracker, shortServerLabel } from "./progress"
 
 export const LOGIN_HELP = `skills login [options]
 
@@ -74,6 +75,8 @@ export async function runLogin(argv: string[], options: LoginOptions = {}): Prom
     interval?: number
   }
 
+  const progress = createProgressTracker()
+  const initStep = progress.start("Requesting device login code", shortServerLabel(server))
   try {
     const res = await fetchFn(`${server}/api/auth/device/code`, {
       method: "POST",
@@ -82,11 +85,17 @@ export async function runLogin(argv: string[], options: LoginOptions = {}): Prom
     })
     if (!res.ok) {
       const body = await res.text().catch(() => "")
+      initStep.fail(`HTTP ${res.status}`)
+      progress.finish()
       console.error(`skills login: server returned HTTP ${res.status}${body ? `: ${body.slice(0, 180)}` : ""}`)
       return 1
     }
     started = (await res.json()) as typeof started
+    initStep.succeed(shortServerLabel(server), "Device code ready")
+    progress.finish()
   } catch (error) {
+    initStep.fail(error instanceof Error ? error.message : String(error))
+    progress.finish()
     console.error(`skills login: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
     return 1
   }
@@ -99,7 +108,12 @@ export async function runLogin(argv: string[], options: LoginOptions = {}): Prom
   console.log(opened ? "Opened browser to approve CLI login:" : "Open this URL in your browser to approve CLI login:")
   console.log(`  ${verificationUrl}`)
   console.log(`\nOne-time code: ${started.user_code}`)
-  console.log("Waiting for approval...")
+
+  const pollProgress = createProgressTracker()
+  const waitStep = pollProgress.start("Waiting for browser approval", `code ${started.user_code}`)
+  if (!pollProgress.enabled) {
+    console.log("Waiting for approval...")
+  }
 
   const deadline = Date.now() + (started.expires_in || 900) * 1000
   let intervalMs = Math.max(2000, (started.interval || 3) * 1000)
@@ -120,6 +134,8 @@ export async function runLogin(argv: string[], options: LoginOptions = {}): Prom
       if (pollRes.status >= 500) {
         consecutiveErrors++
         if (consecutiveErrors >= 5) {
+          waitStep.fail(`HTTP ${pollRes.status}`)
+          pollProgress.finish()
           console.error(`skills login: server returned HTTP ${pollRes.status} repeatedly while polling.`)
           return 1
         }
@@ -135,11 +151,14 @@ export async function runLogin(argv: string[], options: LoginOptions = {}): Prom
       try {
         data = (await pollRes.json()) as typeof data
       } catch {
+        waitStep.fail(`HTTP ${pollRes.status}`)
+        pollProgress.finish()
         console.error(`skills login: unexpected non-JSON response (HTTP ${pollRes.status}) from ${server}.`)
         return 1
       }
 
       if (data.access_token) {
+        waitStep.update({ label: "Fetching account profile", detail: shortServerLabel(server), immediate: true })
         let handle = "github-user"
         let displayName = handle
         try {
@@ -156,6 +175,8 @@ export async function runLogin(argv: string[], options: LoginOptions = {}): Prom
         } catch {}
 
         saveAuth({ handle, accessToken: data.access_token }, options.homeDir)
+        waitStep.succeed(`@${handle}`, "Approved CLI login")
+        pollProgress.finish({ blankLine: false })
         console.log(`Signed in as @${handle} (${displayName}). Credentials saved to ~/.config/mi-skills/auth.json (0600).`)
         return 0
       }
@@ -166,26 +187,36 @@ export async function runLogin(argv: string[], options: LoginOptions = {}): Prom
         continue
       }
       if (data.error === "access_denied") {
+        waitStep.fail("denied")
+        pollProgress.finish()
         console.error("skills login: authorization was denied.")
         return 1
       }
       if (data.error === "expired_token") {
+        waitStep.fail("expired")
+        pollProgress.finish()
         console.error("skills login: device code expired. Please run `skills login` again.")
         return 1
       }
       if (data.error) {
+        waitStep.fail(data.error_description || data.error)
+        pollProgress.finish()
         console.error(`skills login: ${data.error_description || data.error}`)
         return 1
       }
     } catch (error) {
       consecutiveErrors++
       if (consecutiveErrors >= 5) {
+        waitStep.fail(error instanceof Error ? error.message : String(error))
+        pollProgress.finish()
         console.error(`skills login: lost connection to ${server} (${error instanceof Error ? error.message : String(error)})`)
         return 1
       }
     }
   }
 
+  waitStep.fail("timed out")
+  pollProgress.finish()
   console.error("skills login: timed out waiting for approval.")
   return 1
 }
@@ -235,6 +266,8 @@ export async function runWhoami(
     return 1
   }
 
+  const progress = createProgressTracker({ enabled: values.format === "text" })
+  const step = progress.start("Verifying credentials", shortServerLabel(server))
   try {
     const res = await fetchFn(`${server}/api/auth/me`, {
       headers: { authorization: `Bearer ${token}`, accept: "application/json" },
@@ -247,6 +280,8 @@ export async function runWhoami(
       error?: string
     }
     if (!res.ok || !data.authenticated || !data.user) {
+      step.fail(data.error || `HTTP ${res.status}`)
+      progress.finish()
       if (values.format === "json") {
         process.stdout.write(`${JSON.stringify({ authenticated: false, server, error: data.error || `HTTP ${res.status}` }, null, 2)}\n`)
       } else {
@@ -254,6 +289,8 @@ export async function runWhoami(
       }
       return 1
     }
+    step.succeed(`@${data.user.handle}`, "Verified credentials")
+    progress.finish()
     if (values.format === "json") {
       process.stdout.write(`${JSON.stringify({ server, ...data }, null, 2)}\n`)
       return 0
@@ -265,6 +302,8 @@ export async function runWhoami(
     if (data.user.githubUrl) console.log(`  GitHub: ${data.user.githubUrl}`)
     return 0
   } catch (error) {
+    step.fail(error instanceof Error ? error.message : String(error))
+    progress.finish()
     console.error(`skills whoami: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
     return 1
   }

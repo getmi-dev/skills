@@ -30,6 +30,8 @@ export interface StatsOptions extends CollectOptions {
   /** Check whether file-changing turns still survive in their git repositories (default true). */
   readonly checkDiffKept?: boolean
   readonly gitRunner?: StatsGitRunner
+  /** Optional progress callback invoked while checking git diff-kept status across repos. */
+  readonly onDiffKeptProgress?: (completedRepos: number, totalRepos: number) => void
 }
 
 export interface Counted {
@@ -361,7 +363,7 @@ export function computeStats(dataset: CollectorDataset, options: StatsOptions = 
   const diffKept =
     options.checkDiffKept === false
       ? undefined
-      : computeDiffKept(turnsBySession, options.gitRunner ?? defaultGitRunner)
+      : computeDiffKept(turnsBySession, options.gitRunner ?? defaultGitRunner, options.onDiffKeptProgress)
 
   // Discover explicit MCP servers first
   const knownMcpServers = new Set<string>()
@@ -1205,10 +1207,25 @@ function isFileDiffKept(snapshot: GitRepoSnapshot, rawFile: string, turnStartedM
 function computeDiffKept(
   turnsBySession: Map<string, Array<{ session: NormalizedSession; turn: NormalizedTurn }>>,
   gitRunner: StatsGitRunner,
+  onProgress?: (completedRepos: number, totalRepos: number) => void,
 ): NonNullable<Stats["quality"]["diffKept"]> | undefined {
+  let totalRepos = 0
+  if (onProgress) {
+    const uniqueDirs = new Set<string>()
+    for (const list of turnsBySession.values()) {
+      for (const { session, turn } of list) {
+        if (turn.editedFiles.length > 0 && session.directory) uniqueDirs.add(session.directory)
+      }
+    }
+    totalRepos = uniqueDirs.size
+  }
+
   const repoCache = new Map<string, GitRepoSnapshot | undefined>()
   const snapshotFor = (dir: string) => {
-    if (!repoCache.has(dir)) repoCache.set(dir, loadGitRepoSnapshot(dir, gitRunner))
+    if (!repoCache.has(dir)) {
+      repoCache.set(dir, loadGitRepoSnapshot(dir, gitRunner))
+      if (onProgress && totalRepos > 0) onProgress(repoCache.size, totalRepos)
+    }
     return repoCache.get(dir)
   }
 

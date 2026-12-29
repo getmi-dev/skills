@@ -50,14 +50,39 @@ const NATIVE_COLLECTORS: ReadonlyArray<{ readonly id: string; readonly run: Coll
  */
 export function collectAllHarnesses(options: CollectOptions = {}): CollectorDataset {
   const allowedSources = options.sources?.length ? new Set(options.sources.map((s) => s.toLowerCase())) : undefined
+  const activeCollectors = allowedSources
+    ? NATIVE_COLLECTORS.filter((collector) => allowedSources.has(collector.id))
+    : NATIVE_COLLECTORS
 
   const sessions: NormalizedSession[] = []
   const summaries: CollectorSourceSummary[] = []
   const seenKeys = new Set<string>()
+  const sourceTotal = activeCollectors.length
 
-  for (const collector of NATIVE_COLLECTORS) {
-    if (allowedSources && !allowedSources.has(collector.id)) continue
-    const result = collector.run(options)
+  for (let i = 0; i < activeCollectors.length; i++) {
+    const collector = activeCollectors[i]!
+    const sourceIndex = i + 1
+    options.onProgress?.({
+      phase: "start",
+      source: collector.id,
+      sourceIndex,
+      sourceTotal,
+    })
+
+    const collectorOpts: CollectOptions = options.onProgress
+      ? {
+          ...options,
+          onProgress: (ev) =>
+            options.onProgress!({
+              ...ev,
+              source: collector.id,
+              sourceIndex,
+              sourceTotal,
+            }),
+        }
+      : options
+
+    const result = collector.run(collectorOpts)
     let kept = 0
     let keptTurns = 0
     let skippedDuplicates = 0
@@ -79,6 +104,16 @@ export function collectAllHarnesses(options: CollectOptions = {}): CollectorData
       sessions: kept,
       turns: keptTurns,
       skippedDuplicates,
+      ...(result.error ? { error: result.error } : {}),
+    })
+
+    options.onProgress?.({
+      phase: "done",
+      source: collector.id,
+      sourceIndex,
+      sourceTotal,
+      sessions: kept,
+      turns: keptTurns,
       ...(result.error ? { error: result.error } : {}),
     })
   }

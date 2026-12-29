@@ -34,11 +34,19 @@ export function collectCursor(options: CollectOptions = {}): CollectorOutput {
   const since = options.since ?? 0
   const sessions: NormalizedSession[] = []
 
-  for (const file of files) {
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i]!
     const session = parseCursorTranscript(file, since)
-    if (!session) continue
-    if (!matchesDirectoryFilter(session.directory, options.directory, session.project)) continue
-    sessions.push(session)
+    if (session && matchesDirectoryFilter(session.directory, options.directory, session.project)) {
+      sessions.push(session)
+    }
+    options.onProgress?.({
+      phase: "item",
+      source: "cursor",
+      completed: i + 1,
+      total: files.length,
+      sessions: sessions.length,
+    })
   }
 
   return { source: "cursor", sessions }

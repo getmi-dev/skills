@@ -13,6 +13,7 @@ import {
 } from "@mi-share/shared"
 import { loadConfig, resolveAuthToken, resolveServerUrl } from "./config"
 import { runInstallCommand } from "./install"
+import { createProgressTracker, formatCount, shortServerLabel, summarizeInventory } from "./progress"
 import type { InstallPromptAdapter } from "./prompt"
 
 export const SKILLS_HELP = `skills <subcommand> [options]
@@ -214,6 +215,8 @@ async function submitRepoToCatalog(
   format: string,
 ): Promise<number> {
   const repo = normalizeRepoArg(repoInput)
+  const progress = createProgressTracker({ enabled: format === "text" })
+  const step = progress.start(`Submitting & indexing ${repo}`, shortServerLabel(server))
   try {
     const res = await fetchFn(`${server}/api/v1/catalog/submit`, {
       method: "POST",
@@ -238,6 +241,8 @@ async function submitRepoToCatalog(
       data = {}
     }
     if (!res.ok) {
+      step.fail(data.error || `HTTP ${res.status}`)
+      progress.finish()
       if (format === "json") {
         process.stdout.write(`${JSON.stringify({ ok: false, status: res.status, error: data.error || `HTTP ${res.status}` }, null, 2)}\n`)
       } else {
@@ -248,6 +253,8 @@ async function submitRepoToCatalog(
       }
       return 1
     }
+    step.succeed(`${formatCount(data.indexed?.length ?? 0)} indexed`, `Indexed ${data.repo ?? repo}`)
+    progress.finish()
     if (format === "json") {
       process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
       return 0
@@ -268,6 +275,8 @@ async function submitRepoToCatalog(
     }
     return 0
   } catch (error) {
+    step.fail(error instanceof Error ? error.message : String(error))
+    progress.finish()
     console.error(`${cmdLabel} submit: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
     return 1
   }
@@ -404,8 +413,13 @@ async function runCatalogCommand(
     const effectiveQuery = values.q?.trim() || positionalQuery || undefined
     const effectiveKind = values.kind?.trim() || (agentOnly ? "agent" : ruleOnly ? "rule" : undefined)
 
+    const progress = createProgressTracker({ enabled: format === "text" })
+
     if (values.local) {
+      const invStep = progress.start("Scanning local inventory")
       const inventory = discoverLocalSkills({ directory: cwd, ...(opts.homeDir ? { homeDir: opts.homeDir } : {}) })
+      invStep.succeed(summarizeInventory(inventory), "Local inventory")
+      progress.finish()
       let pool: LocalSkillRecord[] =
         effectiveKind === "agent"
           ? [...inventory.agents]
@@ -472,10 +486,16 @@ async function runCatalogCommand(
     if (values.drifted) sp.set("drifted", "true")
     const qs = sp.toString()
 
+    const searchStep = progress.start(
+      effectiveQuery ? `Searching catalog for "${effectiveQuery}"` : "Fetching catalog",
+      orgSlug ? `org ${orgSlug} on ${shortServerLabel(server)}` : shortServerLabel(server),
+    )
     try {
       const res = await fetchFn(`${catalogBase}${qs ? `?${qs}` : ""}`, { headers: catalogHeaders })
       if (!res.ok) {
         const body = await res.text().catch(() => "")
+        searchStep.fail(`HTTP ${res.status}`)
+        progress.finish()
         console.error(`${cmdLabel} ${sub}: server returned HTTP ${res.status}${body ? `: ${body.slice(0, 180)}` : ""}`)
         return 1
       }
@@ -484,6 +504,8 @@ async function runCatalogCommand(
         counts: { total: number; repos: number; byKind?: Record<string, number> }
         facets?: { harnesses?: string[]; tags?: Array<{ tag: string; count: number }> }
       }
+      searchStep.succeed(`${formatCount(data.items.length)} match${data.items.length === 1 ? "" : "es"}`, "Searched catalog")
+      progress.finish()
       if (format === "json") {
         process.stdout.write(`${JSON.stringify({ ...data, items: data.items.slice(0, limit) }, null, 2)}\n`)
         return 0
@@ -517,6 +539,8 @@ async function runCatalogCommand(
       console.log(`\nInspect: \`${cmdLabel} inspect <slug> --remote\`  ·  Install: \`${cmdLabel} install <slug>\``)
       return 0
     } catch (error) {
+      searchStep.fail(error instanceof Error ? error.message : String(error))
+      progress.finish()
       console.error(`${cmdLabel} ${sub}: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
       return 1
     }
@@ -622,6 +646,8 @@ async function runCatalogCommand(
         (path.basename(resolved).toLowerCase() === "skill.md"
           ? path.basename(path.dirname(resolved))
           : path.basename(resolved).replace(/\.(?:mdc|md)$/i, ""))
+      const publishProgress = createProgressTracker({ enabled: format === "text" })
+      const shareStep = publishProgress.start(`Sharing ${slug}`, `org ${orgSlug} on ${shortServerLabel(server)}`)
       try {
         const res = await fetchFn(
           `${server}/api/v1/orgs/${encodeURIComponent(orgSlug)}/catalog/share`,
@@ -645,9 +671,13 @@ async function runCatalogCommand(
         )
         const data = (await res.json().catch(() => ({}))) as { ok?: boolean; item?: CatalogItem; error?: string }
         if (!res.ok) {
+          shareStep.fail(data.error || `HTTP ${res.status}`)
+          publishProgress.finish()
           console.error(`${cmdLabel} publish --org: ${data.error || `HTTP ${res.status}`}`)
           return 1
         }
+        shareStep.succeed(`org ${orgSlug}`, `Shared ${data.item?.slug ?? slug}`)
+        publishProgress.finish()
         if (format === "json") {
           process.stdout.write(`${JSON.stringify({ ok: true, scan, org: orgSlug, item: data.item }, null, 2)}\n`)
           return 0
@@ -657,6 +687,8 @@ async function runCatalogCommand(
         console.log(`Team members can install it with:\n  skills add --org ${orgSlug} ${sharedSlug}`)
         return 0
       } catch (error) {
+        shareStep.fail(error instanceof Error ? error.message : String(error))
+        publishProgress.finish()
         console.error(
           `${cmdLabel} publish --org: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`,
         )
@@ -730,7 +762,11 @@ async function runCatalogCommand(
 
   // ── Local inventory subcommands ────────────────────────────────────────────
 
+  const invProgress = createProgressTracker({ enabled: format === "text" && (sub === "list" || sub === "overlaps" || !values.remote) })
+  const invStep = invProgress.start("Scanning local inventory")
   const inventory = discoverLocalSkills({ directory: cwd, ...(opts.homeDir ? { homeDir: opts.homeDir } : {}) })
+  invStep.succeed(summarizeInventory(inventory), "Local inventory")
+  invProgress.finish()
 
   if (sub === "list") {
     const filterLocal = (items: ReadonlyArray<LocalSkillRecord>) => {
@@ -1014,9 +1050,13 @@ async function runCatalogCommand(
       console.error(`${cmdLabel} inspect --org ${orgSlug}: GitHub login required. Run \`skills login\` first.`)
       return 1
     }
+    const inspectProgress = createProgressTracker({ enabled: format === "text" })
+    const inspectStep = inspectProgress.start(`Looking up ${slug}`, shortServerLabel(server))
     try {
       const res = await fetchFn(`${catalogBase}/${encodeURIComponent(slug)}`, { headers: catalogHeaders })
       if (!res.ok) {
+        inspectStep.fail(`HTTP ${res.status}`)
+        inspectProgress.finish()
         console.error(
           `${cmdLabel} inspect: ${agentOnly ? "agent" : ruleOnly ? "rule" : "skill, agent, or rule"} "${slug}" not found locally or on ${server} (HTTP ${res.status}).`,
         )
@@ -1028,6 +1068,8 @@ async function runCatalogCommand(
         forks?: CatalogItem[]
         similar?: SimilarCatalogItem[]
       }
+      inspectStep.succeed(`[${detail.item.kind}] ${detail.item.slug}`, "Loaded catalog item")
+      inspectProgress.finish()
       const item = detail.item
       if (format === "json") {
         process.stdout.write(`${JSON.stringify({ source: "remote", ...detail }, null, 2)}\n`)
@@ -1065,6 +1107,8 @@ async function runCatalogCommand(
       }
       return 0
     } catch (error) {
+      inspectStep.fail(error instanceof Error ? error.message : String(error))
+      inspectProgress.finish()
       console.error(
         `${cmdLabel} inspect: "${slug}" not found locally and could not reach ${server} (${error instanceof Error ? error.message : String(error)}).`,
       )
@@ -1108,10 +1152,14 @@ async function runCatalogCommand(
     const compareUrl = orgSlug
       ? `${server}/api/v1/orgs/${encodeURIComponent(orgSlug)}/compare`
       : `${server}/api/v1/compare`
+    const diffProgress = createProgressTracker({ enabled: format === "text" })
+    const diffStep = diffProgress.start(`Fetching diff (${slugA} vs ${slugB})`, shortServerLabel(server))
     try {
       const sp = new URLSearchParams({ a: slugA, b: slugB })
       const res = await fetchFn(`${compareUrl}?${sp.toString()}`, { headers: catalogHeaders })
       if (!res.ok) {
+        diffStep.fail(`HTTP ${res.status}`)
+        diffProgress.finish()
         console.error(`${cmdLabel} diff: could not find ${slugA} and/or ${slugB} locally or on ${server} (HTTP ${res.status}).`)
         return 1
       }
@@ -1121,6 +1169,8 @@ async function runCatalogCommand(
         similarity?: { score: number; sharedTokens: string[] }
         diff: DiffLine[]
       }
+      diffStep.succeed(shortServerLabel(server), "Fetched diff")
+      diffProgress.finish()
       if (format === "json") {
         process.stdout.write(`${JSON.stringify({ source: "remote", ...cmp }, null, 2)}\n`)
         return 0
@@ -1134,6 +1184,8 @@ async function runCatalogCommand(
       }
       return 0
     } catch (error) {
+      diffStep.fail(error instanceof Error ? error.message : String(error))
+      diffProgress.finish()
       console.error(`${cmdLabel} diff: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
       return 1
     }

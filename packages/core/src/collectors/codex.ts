@@ -52,11 +52,19 @@ export function collectCodex(options: CollectOptions = {}): CollectorOutput {
   const sessions: NormalizedSession[] = []
   const since = options.since ?? 0
 
-  for (const file of files) {
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i]!
     const session = parseCodexSessionFile(file, since)
-    if (!session) continue
-    if (!matchesDirectoryFilter(session.directory, options.directory, session.project)) continue
-    sessions.push(session)
+    if (session && matchesDirectoryFilter(session.directory, options.directory, session.project)) {
+      sessions.push(session)
+    }
+    options.onProgress?.({
+      phase: "item",
+      source: "codex",
+      completed: i + 1,
+      total: files.length,
+      sessions: sessions.length,
+    })
   }
 
   return { source: "codex", sessions }

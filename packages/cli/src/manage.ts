@@ -10,6 +10,7 @@ import {
   resolveServerUrl,
   saveConfig,
 } from "./config"
+import { createProgressTracker, formatCount, shortServerLabel } from "./progress"
 
 export const CLAIM_HELP = `skills claim <subcommand|slug> [options]
 
@@ -110,16 +111,22 @@ export async function runClaim(argv: string[], options: ManageCliOptions = {}): 
   }
 
   const sub = positionals[0]!
+  const progress = createProgressTracker({ enabled: format === "text" })
 
   if (sub === "list") {
+    const step = progress.start("Fetching claimable items", shortServerLabel(server))
     try {
       const res = await fetchFn(`${server}/api/v1/auth/claimable`, { headers })
       const data = (await res.json()) as { items?: ClaimableItemSummary[]; error?: string }
       if (!res.ok) {
+        step.fail(data.error || `HTTP ${res.status}`)
+        progress.finish()
         console.error(`skills claim list: ${data.error || `HTTP ${res.status}`}`)
         return 1
       }
       const items = data.items ?? []
+      step.succeed(`${formatCount(items.length)} item${items.length === 1 ? "" : "s"}`, "Fetched claimable items")
+      progress.finish()
       if (format === "json") {
         process.stdout.write(`${JSON.stringify({ items }, null, 2)}\n`)
         return 0
@@ -137,6 +144,8 @@ export async function runClaim(argv: string[], options: ManageCliOptions = {}): 
       console.log("\nClaim a repo with `skills claim repo <owner/repo>` or a single item with `skills claim <slug>`.")
       return 0
     } catch (error) {
+      step.fail(error instanceof Error ? error.message : String(error))
+      progress.finish()
       console.error(`skills claim list: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
       return 1
     }
@@ -148,6 +157,7 @@ export async function runClaim(argv: string[], options: ManageCliOptions = {}): 
       console.error("skills claim repo: provide a GitHub repository (`skills claim repo owner/repo`).")
       return 2
     }
+    const step = progress.start(`Claiming ${repo}`, shortServerLabel(server))
     try {
       const res = await fetchFn(`${server}/api/v1/catalog/claim-repo`, {
         method: "POST",
@@ -163,9 +173,13 @@ export async function runClaim(argv: string[], options: ManageCliOptions = {}): 
         error?: string
       }
       if (!res.ok) {
+        step.fail(data.error || `HTTP ${res.status}`)
+        progress.finish()
         console.error(`skills claim repo: ${data.error || `HTTP ${res.status}`}`)
         return 1
       }
+      step.succeed(`${formatCount(data.claimedCount ?? data.items?.length ?? 0)} claimed`, `Claimed ${data.repo ?? repo}`)
+      progress.finish()
       if (format === "json") {
         process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
         return 0
@@ -176,6 +190,8 @@ export async function runClaim(argv: string[], options: ManageCliOptions = {}): 
       }
       return 0
     } catch (error) {
+      step.fail(error instanceof Error ? error.message : String(error))
+      progress.finish()
       console.error(`skills claim repo: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
       return 1
     }
@@ -187,6 +203,7 @@ export async function runClaim(argv: string[], options: ManageCliOptions = {}): 
       console.error("skills claim opt-out: provide an item slug or ID (`skills claim opt-out <slug>`).")
       return 2
     }
+    const step = progress.start(`Opting out ${target}`, shortServerLabel(server))
     try {
       const res = await fetchFn(`${server}/api/v1/catalog/${encodeURIComponent(target)}/opt-out`, {
         method: "POST",
@@ -194,9 +211,13 @@ export async function runClaim(argv: string[], options: ManageCliOptions = {}): 
       })
       const data = (await res.json()) as { ok?: boolean; repo?: string; optedOutCount?: number; error?: string }
       if (!res.ok) {
+        step.fail(data.error || `HTTP ${res.status}`)
+        progress.finish()
         console.error(`skills claim opt-out: ${data.error || `HTTP ${res.status}`}`)
         return 1
       }
+      step.succeed(`${formatCount(data.optedOutCount ?? 0)} removed`, `Opted out ${data.repo ?? target}`)
+      progress.finish()
       if (format === "json") {
         process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
         return 0
@@ -204,12 +225,15 @@ export async function runClaim(argv: string[], options: ManageCliOptions = {}): 
       console.log(`Opted out ${data.repo ?? target} (${data.optedOutCount ?? 0} item(s) removed from public index).`)
       return 0
     } catch (error) {
+      step.fail(error instanceof Error ? error.message : String(error))
+      progress.finish()
       console.error(`skills claim opt-out: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
       return 1
     }
   }
 
   // Default: `skills claim <slug|id>`
+  const claimStep = progress.start(`Claiming ${sub}`, shortServerLabel(server))
   try {
     const res = await fetchFn(`${server}/api/v1/catalog/${encodeURIComponent(sub)}/claim`, {
       method: "POST",
@@ -217,9 +241,13 @@ export async function runClaim(argv: string[], options: ManageCliOptions = {}): 
     })
     const data = (await res.json()) as { ok?: boolean; item?: CatalogItem; method?: string; error?: string }
     if (!res.ok) {
+      claimStep.fail(data.error || `HTTP ${res.status}`)
+      progress.finish()
       console.error(`skills claim: ${data.error || `HTTP ${res.status}`}`)
       return 1
     }
+    claimStep.succeed(data.method ?? "verified", `Claimed ${data.item?.slug ?? sub}`)
+    progress.finish()
     if (format === "json") {
       process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
       return 0
@@ -227,6 +255,8 @@ export async function runClaim(argv: string[], options: ManageCliOptions = {}): 
     console.log(`Claimed [${data.item?.kind ?? "item"}] ${data.item?.slug ?? sub} (${data.item?.githubRepo ?? ""}) via ${data.method ?? "verified"}.`)
     return 0
   } catch (error) {
+    claimStep.fail(error instanceof Error ? error.message : String(error))
+    progress.finish()
     console.error(`skills claim: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
     return 1
   }
@@ -281,8 +311,10 @@ export async function runOrgs(argv: string[], options: ManageCliOptions = {}): P
   }
 
   const sub = positionals[0] ?? "list"
+  const progress = createProgressTracker({ enabled: format === "text" })
 
   if (sub === "list") {
+    const step = progress.start("Fetching connected organizations", shortServerLabel(server))
     try {
       const res = await fetchFn(`${server}/api/v1/orgs`, { headers })
       const data = (await res.json()) as {
@@ -298,14 +330,18 @@ export async function runOrgs(argv: string[], options: ManageCliOptions = {}): P
         error?: string
       }
       if (!res.ok) {
+        step.fail(data.error || `HTTP ${res.status}`)
+        progress.finish()
         console.error(`skills orgs list: ${data.error || `HTTP ${res.status}`}`)
         return 1
       }
+      const orgs = data.orgs ?? []
+      step.succeed(`${formatCount(orgs.length)} org${orgs.length === 1 ? "" : "s"}`, "Fetched organizations")
+      progress.finish()
       if (format === "json") {
         process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
         return 0
       }
-      const orgs = data.orgs ?? []
       if (orgs.length === 0) {
         console.log("No private GitHub Organizations connected yet.")
         if (data.githubAppInstallUrl) {
@@ -322,6 +358,8 @@ export async function runOrgs(argv: string[], options: ManageCliOptions = {}): P
       console.log("\nUse `--org <slug>` with `skills search`, `skills install`, or `skills share`.")
       return 0
     } catch (error) {
+      step.fail(error instanceof Error ? error.message : String(error))
+      progress.finish()
       console.error(`skills orgs list: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
       return 1
     }
@@ -333,6 +371,7 @@ export async function runOrgs(argv: string[], options: ManageCliOptions = {}): P
       console.error("skills orgs sync: provide an organization slug (`skills orgs sync <org-slug>`).")
       return 2
     }
+    const step = progress.start(`Triggering org sync (${orgSlug})`, shortServerLabel(server))
     try {
       const res = await fetchFn(`${server}/api/v1/orgs/${encodeURIComponent(orgSlug)}/sync`, {
         method: "POST",
@@ -340,9 +379,13 @@ export async function runOrgs(argv: string[], options: ManageCliOptions = {}): P
       })
       const data = (await res.json()) as { ok?: boolean; queuedRepos?: number; message?: string; error?: string }
       if (!res.ok) {
+        step.fail(data.error || `HTTP ${res.status}`)
+        progress.finish()
         console.error(`skills orgs sync: ${data.error || `HTTP ${res.status}`}`)
         return 1
       }
+      step.succeed(`${formatCount(data.queuedRepos ?? 0)} repos queued`, `Synced org ${orgSlug}`)
+      progress.finish()
       if (format === "json") {
         process.stdout.write(`${JSON.stringify(data, null, 2)}\n`)
         return 0
@@ -350,6 +393,8 @@ export async function runOrgs(argv: string[], options: ManageCliOptions = {}): P
       console.log(data.message ?? `Queued ${data.queuedRepos ?? 0} repo(s) for org ${orgSlug}.`)
       return 0
     } catch (error) {
+      step.fail(error instanceof Error ? error.message : String(error))
+      progress.finish()
       console.error(`skills orgs sync: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
       return 1
     }

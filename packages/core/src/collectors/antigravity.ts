@@ -67,11 +67,19 @@ export function collectAntigravity(options: CollectOptions = {}): CollectorOutpu
   const gitRootCache = new Map<string, string | null>()
   const since = options.since ?? 0
 
-  for (const file of files) {
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i]!
     const session = parseAntigravityTranscript(file, since, subagentRoles, gitRootCache)
-    if (!session) continue
-    if (!matchesDirectoryFilter(session.directory, options.directory, session.project)) continue
-    sessions.push(session)
+    if (session && matchesDirectoryFilter(session.directory, options.directory, session.project)) {
+      sessions.push(session)
+    }
+    options.onProgress?.({
+      phase: "item",
+      source: "antigravity",
+      completed: i + 1,
+      total: files.length,
+      sessions: sessions.length,
+    })
   }
 
   // Apply discovered invoke_subagent roles to child subagent sessions regardless of walk order.

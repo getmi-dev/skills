@@ -27,6 +27,7 @@ import {
   type SecurityStatus,
 } from "@mi-share/shared"
 import { createTtyPromptAdapter, type InstallPromptAdapter } from "./prompt"
+import { createProgressTracker, formatCount, shortServerLabel } from "./progress"
 
 export type ParsedInstallTarget =
   | {
@@ -319,6 +320,7 @@ async function discoverSkillsFromGitHubApi(
   subpath: string | undefined,
   fetchFn: typeof fetch,
   requestedSkills: ReadonlyArray<string>,
+  onProgress?: (completed: number, total: number, detail?: string) => void,
 ): Promise<{ readonly ok: true; readonly skills: DiscoveredSkill[]; readonly resolvedRef: string } | { readonly ok: false; readonly reason: string }> {
   const effectiveRef = ref?.trim() || "HEAD"
   const treeUrl = `https://api.github.com/repos/${repo}/git/trees/${encodeURIComponent(effectiveRef)}?recursive=1`
@@ -386,9 +388,13 @@ async function discoverSkillsFromGitHubApi(
     if (prefiltered.length > 0) entriesToFetch = prefiltered
   }
 
+  let fetchedCount = 0
+  onProgress?.(0, entriesToFetch.length, `${repo} (${entriesToFetch.length} SKILL.md)`)
   const fetchedSummaries = await fetchWithConcurrency(entriesToFetch, 6, async (entry) => {
     const rawUrl = buildRawGitHubUrl(repo, effectiveRef, entry.path)
     const res = await fetchFn(rawUrl, { headers: rawHeaders })
+    fetchedCount++
+    onProgress?.(fetchedCount, entriesToFetch.length, repo)
     if (!res.ok) return null
     const content = await res.text()
     const fm = parseFrontmatter(content)
@@ -440,6 +446,7 @@ async function hydrateGitHubSkillFiles(
   skill: DiscoveredSkill,
   blobs: ReadonlyArray<GitHubTreeEntry>,
   fetchFn: typeof fetch,
+  onFileDone?: (filePath: string) => void,
 ): Promise<DiscoveredSkill> {
   if (!skill.githubRepo || skill.files.length > 0) return skill
   const ref = skill.githubRef ?? "HEAD"
@@ -481,6 +488,7 @@ async function hydrateGitHubSkillFiles(
       const relPath = prefix ? blob.path.slice(prefix.length) : blob.path
       const url = buildRawGitHubUrl(skill.githubRepo!, ref, blob.path)
       const res = await fetchFn(url, { headers: rawHeaders })
+      onFileDone?.(relPath)
       if (!res.ok) return null
       const buf = new Uint8Array(await res.arrayBuffer())
       if (buf.byteLength > MAX_FILE_BYTES) return null
@@ -1097,6 +1105,7 @@ export async function runInstallCommand(input: RunInstallCommandInput): Promise<
   }
 
   // ── Native GitHub or Local Skill Discovery & Full-Directory Installation ────
+  const progress = createProgressTracker({ enabled: format === "text" })
   let availableSkills: DiscoveredSkill[] = []
   let githubBlobs: ReadonlyArray<GitHubTreeEntry> = []
   let tempCloneDir: string | null = null
@@ -1107,18 +1116,27 @@ export async function runInstallCommand(input: RunInstallCommandInput): Promise<
         console.error(`${verbLabel}: local path not found: ${parsedTarget.localPath}`)
         return 1
       }
+      const discoverStep = progress.start("Scanning local skills", parsedTarget.localPath)
       availableSkills = discoverSkillsFromLocalDir(parsedTarget.localPath, {
         source: parsedTarget.localPath,
         sourceType: "local",
       })
+      discoverStep.succeed(
+        `${formatCount(availableSkills.length)} skill${availableSkills.length === 1 ? "" : "s"} found`,
+        "Scanned local directory",
+      )
     } else {
       // GitHub repository: try GitHub Tree API first, then git clone fallback, then Skills catalog fallback
+      const fetchStep = progress.start("Fetching skills from GitHub", parsedTarget.repo)
       const ghRes = await discoverSkillsFromGitHubApi(
         parsedTarget.repo,
         parsedTarget.ref,
         parsedTarget.subpath,
         fetchFn,
         requestedSkillNames,
+        (completed, total, detail) => {
+          fetchStep.update({ detail: detail ?? parsedTarget.repo, completed, total })
+        },
       )
       if (ghRes.ok) {
         availableSkills = ghRes.skills
@@ -1128,6 +1146,13 @@ export async function runInstallCommand(input: RunInstallCommandInput): Promise<
         // Fallback 1: shallow git clone (if available & allowed)
         const cloneFn = input.cloneRepoFn ?? (!input.isCustomFetch ? defaultCloneGitHubRepo : undefined)
         if (cloneFn) {
+          fetchStep.update({
+            label: "Cloning repository",
+            detail: parsedTarget.repo,
+            completed: 0,
+            total: 0,
+            immediate: true,
+          })
           tempCloneDir = mkdtempSync(path.join(os.tmpdir(), "getmi-skills-clone-"))
           if (cloneFn(parsedTarget.repo, parsedTarget.ref, tempCloneDir)) {
             availableSkills = discoverSkillsFromLocalDir(tempCloneDir, {
@@ -1141,6 +1166,13 @@ export async function runInstallCommand(input: RunInstallCommandInput): Promise<
         }
         // Fallback 2: Skills catalog API (useful offline from GitHub or when catalog already has content)
         if (availableSkills.length === 0) {
+          fetchStep.update({
+            label: "Checking Skills catalog",
+            detail: parsedTarget.repo,
+            completed: 0,
+            total: 0,
+            immediate: true,
+          })
           const catalogItems = await fetchCatalogItemsForRepo(
             parsedTarget.repo,
             preferredKind,
@@ -1154,6 +1186,8 @@ export async function runInstallCommand(input: RunInstallCommandInput): Promise<
             .map((item) => catalogItemToDiscoveredSkill(item, parsedTarget.repo))
         }
         if (availableSkills.length === 0) {
+          fetchStep.fail(ghRes.reason)
+          progress.finish()
           console.error(`${verbLabel}: could not fetch skills from ${parsedTarget.repo} (${ghRes.reason}).`)
           return 1
         }
@@ -1161,6 +1195,12 @@ export async function runInstallCommand(input: RunInstallCommandInput): Promise<
 
       // Enrich with catalog metadata (verifiedOrg / quarantine status) when available (best-effort)
       if (availableSkills.length > 0 && !flags.list) {
+        fetchStep.update({
+          label: "Checking catalog verification",
+          detail: shortServerLabel(server),
+          completed: 0,
+          total: 0,
+        })
         const catalogMeta = await fetchCatalogItemsForRepo(
           parsedTarget.repo,
           "skill",
@@ -1182,15 +1222,21 @@ export async function runInstallCommand(input: RunInstallCommandInput): Promise<
           })
         }
       }
+      fetchStep.succeed(
+        `${formatCount(availableSkills.length)} skill${availableSkills.length === 1 ? "" : "s"} in ${parsedTarget.repo}`,
+        "Fetched repository",
+      )
     }
 
     if (availableSkills.length === 0) {
+      progress.finish()
       console.error(`${verbLabel}: no SKILL.md files found in ${targetArg}.`)
       return 1
     }
 
     // `--list`: list discovered skills without installing
     if (flags.list) {
+      progress.finish()
       if (format === "json") {
         process.stdout.write(
           `${JSON.stringify(
@@ -1301,10 +1347,27 @@ export async function runInstallCommand(input: RunInstallCommandInput): Promise<
     }
 
     // 4. Hydrate sibling files from GitHub (if fetched via API), run 4-layer security scan, write & link
-    const hydratedSkills =
-      parsedTarget.kind === "github" && githubBlobs.length > 0
-        ? await Promise.all(selectedSkills.map((s) => hydrateGitHubSkillFiles(s, githubBlobs, fetchFn)))
-        : selectedSkills
+    let hydratedSkills: DiscoveredSkill[]
+    if (parsedTarget.kind === "github" && githubBlobs.length > 0) {
+      const hydrateStep = progress.start("Downloading skill files", `${selectedSkills.length} skill${selectedSkills.length === 1 ? "" : "s"}`)
+      let filesDownloaded = 0
+      hydratedSkills = await Promise.all(
+        selectedSkills.map((s) =>
+          hydrateGitHubSkillFiles(s, githubBlobs, fetchFn, (relPath) => {
+            filesDownloaded++
+            hydrateStep.update(`${relPath} (${filesDownloaded} file${filesDownloaded === 1 ? "" : "s"})`)
+          }),
+        ),
+      )
+      if (filesDownloaded > 0) {
+        hydrateStep.succeed(`${filesDownloaded} sibling file${filesDownloaded === 1 ? "" : "s"}`, "Downloaded skill files")
+      } else {
+        hydrateStep.clear()
+      }
+    } else {
+      hydratedSkills = selectedSkills
+    }
+    progress.finish()
 
     const installedResults: Array<{
       readonly slug: string
@@ -1570,6 +1633,13 @@ async function installViaCatalog(
     requestedSkillNames[0]?.trim() ||
     (parsedTarget.kind === "catalog" ? parsedTarget.query : undefined)
 
+  const progress = createProgressTracker({ enabled: format === "text" })
+  const lookupLabel = repo ? repo : (parsedTarget.kind === "catalog" ? parsedTarget.query : input.targetArg!)
+  const lookupStep = progress.start(
+    `Looking up ${lookupLabel}`,
+    orgSlug ? `org ${orgSlug} on ${shortServerLabel(server)}` : shortServerLabel(server),
+  )
+
   let matched: CatalogItem | null = null
   try {
     if (!repo) {
@@ -1605,6 +1675,8 @@ async function installViaCatalog(
       const res = await fetchFn(`${catalogBase}?${sp.toString()}`, { headers: catalogHeaders })
       if (!res.ok) {
         const errData = (await res.json().catch(() => ({}))) as { error?: string }
+        lookupStep.fail(errData.error || `HTTP ${res.status}`)
+        progress.finish()
         console.error(`${verbLabel}: ${errData.error || `HTTP ${res.status}`}`)
         return 1
       }
@@ -1619,6 +1691,8 @@ async function installViaCatalog(
         : candidates[0] ?? null
     }
   } catch (error) {
+    lookupStep.fail(error instanceof Error ? error.message : String(error))
+    progress.finish()
     console.error(
       `${verbLabel}: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`,
     )
@@ -1626,11 +1700,16 @@ async function installViaCatalog(
   }
 
   if (!matched || !matched.content) {
+    lookupStep.fail("not found")
+    progress.finish()
     console.error(
       `${verbLabel}: ${preferredKind ?? "item"} ${requestedSlug ? `"${requestedSlug}" ` : ""}not found${repo ? ` in ${repo}` : ""}.`,
     )
     return 1
   }
+
+  lookupStep.succeed(`[${matched.kind}] ${matched.slug}`, "Found in catalog")
+  progress.finish()
 
   // Ask for scope interactively when neither --global nor --project was specified
   let installGlobal = flags.global

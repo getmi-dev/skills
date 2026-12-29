@@ -75,6 +75,16 @@ export type ImproveSynthesizer = (input: {
   readonly signal?: AbortSignal
 }) => Promise<ImproveSynthesizerResult>
 
+export interface ImproveProgressEvent {
+  readonly phase: "analyze_start" | "analyze_done" | "pr_start" | "pr_done" | "ai_start" | "ai_done"
+  readonly detail?: string
+  readonly sessions?: number
+  readonly turns?: number
+  readonly proposals?: number
+  readonly prComments?: number
+  readonly harness?: string
+}
+
 export interface ImproveOptions extends CollectOptions {
   readonly until?: number
   readonly baseDir?: string
@@ -91,6 +101,7 @@ export interface ImproveOptions extends CollectOptions {
   readonly harnessSpec?: string
   readonly synthesizer?: ImproveSynthesizer
   readonly signal?: AbortSignal
+  readonly onImproveProgress?: (event: ImproveProgressEvent) => void
 }
 
 export interface ImproveReport {
@@ -144,6 +155,7 @@ export async function analyzeImprove(dataset: CollectorDataset, options: Improve
   const scope: ImproveScope = options.scope ?? "project"
   const homeDir = options.homeDir ?? os.homedir()
 
+  options.onImproveProgress?.({ phase: "analyze_start" })
   const stats = computeStats(dataset, {
     ...options,
     now: until,
@@ -183,9 +195,17 @@ export async function analyzeImprove(dataset: CollectorDataset, options: Improve
     ...mineRoutingProposals(stats, minedTurns, scope),
   ]
 
+  options.onImproveProgress?.({
+    phase: "analyze_done",
+    sessions: seenSessions.size,
+    turns: minedTurns.length,
+    proposals: proposals.length,
+  })
+
   let humanPrComments: PrReviewCommentRecord[] = []
   let prSourceNote: string | undefined
   if (options.includePr) {
+    options.onImproveProgress?.({ phase: "pr_start" })
     const targetDir = baseDir ?? process.cwd()
     const fetcher = options.prFetcher ?? fetchPrReviewComments
     const fetched = await fetcher(targetDir, { limit: options.prLimit ?? 20 })
@@ -195,6 +215,11 @@ export async function analyzeImprove(dataset: CollectorDataset, options: Improve
       prSourceNote = "No human review comments found on recent merged PRs."
     }
     proposals.push(...minePrReviewProposals(humanPrComments, scope))
+    options.onImproveProgress?.({
+      phase: "pr_done",
+      prComments: humanPrComments.length,
+      ...(prSourceNote ? { detail: prSourceNote } : {}),
+    })
   }
 
   const deduped = dedupeProposals(proposals)
@@ -209,6 +234,10 @@ export async function analyzeImprove(dataset: CollectorDataset, options: Improve
     finalProposals.length > 0 || steeringSamples.length >= 2 || humanPrComments.length >= 2 || seenSessions.size >= 3
 
   if (options.ai && hasSignal) {
+    options.onImproveProgress?.({
+      phase: "ai_start",
+      ...(options.harnessSpec ? { harness: options.harnessSpec } : {}),
+    })
     const synthBaseDir = baseDir ?? process.cwd()
     const prompt = buildSynthesisPrompt({
       scope,
@@ -239,12 +268,26 @@ export async function analyzeImprove(dataset: CollectorDataset, options: Improve
         skippedApplied = Math.max(skippedApplied, postFilter.skipped)
         mode = "hybrid"
         synthesizedBy = { harness: result.harness, ...(result.model ? { model: result.model } : {}) }
+        options.onImproveProgress?.({
+          phase: "ai_done",
+          harness: result.harness,
+          proposals: finalProposals.length,
+        })
       } else {
         synthesisNote = "LLM synthesis returned no valid proposals; showing deterministic findings."
+        options.onImproveProgress?.({
+          phase: "ai_done",
+          harness: result.harness,
+          detail: "no valid proposals; using deterministic findings",
+        })
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       synthesisNote = `LLM synthesis unavailable (${clipOneLine(msg, 120)}); showing deterministic findings.`
+      options.onImproveProgress?.({
+        phase: "ai_done",
+        detail: "unavailable; using deterministic findings",
+      })
     }
   }
 

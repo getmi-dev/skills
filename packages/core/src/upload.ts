@@ -351,12 +351,21 @@ export interface WeeklyBackfillEntry {
   readonly invariants: InvariantValidationResult
 }
 
+export interface BackfillProgressEvent {
+  readonly week: string
+  readonly completed: number
+  readonly total: number
+  readonly activeWeeks: number
+  readonly turns: number
+}
+
 export interface BuildBackfillOptions extends BuildUploadOptions {
   /** Number of UTC ISO weeks to slice (1-16, default 12). */
   readonly weeks?: number
   readonly nowMs?: number
   readonly checkDiffKept?: boolean
   readonly gitRunner?: StatsGitRunner
+  readonly onProgress?: (event: BackfillProgressEvent) => void
 }
 
 /** Returns the Monday 00:00:00.000 UTC timestamp of the ISO week containing `epochMs`. */
@@ -525,7 +534,9 @@ export function buildWeeklyBackfillPayloads(
   const cachedGitRunner = options.checkDiffKept === false ? undefined : createCachedGitRunner(options.gitRunner)
 
   const entries: WeeklyBackfillEntry[] = []
+  let totalTurns = 0
   for (let offset = weekCount - 1; offset >= 0; offset--) {
+    const stepIndex = weekCount - offset
     const startMs = currentWeekStart - offset * WEEK_MS
     const endMs = startMs + WEEK_MS
     const asOfMs = Math.min(nowMs, endMs - 1)
@@ -537,7 +548,16 @@ export function buildWeeklyBackfillPayloads(
       checkDiffKept: options.checkDiffKept,
       ...(cachedGitRunner ? { gitRunner: cachedGitRunner } : {}),
     })
-    if (rawStats.turns <= 0) continue
+    if (rawStats.turns <= 0) {
+      options.onProgress?.({
+        week,
+        completed: stepIndex,
+        total: weekCount,
+        activeWeeks: entries.length,
+        turns: totalTurns,
+      })
+      continue
+    }
 
     const streaks = computeDatasetStreakAsOf(dataset, asOfMs)
     const weekStats: Stats = {
@@ -556,6 +576,14 @@ export function buildWeeklyBackfillPayloads(
       ingestSource: options.ingestSource ?? (offset === 0 ? "live" : "backfill"),
     })
     entries.push({ week, startMs, endMs, payload, scan, invariants })
+    totalTurns += payload.turns
+    options.onProgress?.({
+      week,
+      completed: stepIndex,
+      total: weekCount,
+      activeWeeks: entries.length,
+      turns: totalTurns,
+    })
   }
 
   return entries
