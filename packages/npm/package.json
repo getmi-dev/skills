@@ -1,0 +1,39 @@
+{
+  "name": "@getmi/skills",
+  "version": "0.1.0",
+  "description": "Harness-agnostic analytics, workflow improvement, and skill/agent/rule discovery for Mi Skills",
+  "license": "MIT",
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/getmi-dev/skills.git",
+    "directory": "packages/npm"
+  },
+  "homepage": "https://skills.getmi.dev",
+  "keywords": [
+    "ai",
+    "coding-agents",
+    "skills",
+    "claude-code",
+    "codex",
+    "opencode",
+    "cursor",
+    "copilot",
+    "analytics",
+    "mi-skills"
+  ],
+  "bin": {
+    "skills": "./bin/skills.mjs",
+    "mi-skills": "./bin/skills.mjs"
+  },
+  "files": [
+    "bin",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

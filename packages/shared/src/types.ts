@@ -1063,6 +1063,85 @@ export interface OrganizationDetail extends OrganizationSummary {
   readonly members: ReadonlyArray<OrganizationMemberSummary>
 }
 
+// ── Instant Compare Snapshots (`curl skills.getmi.dev/try | sh`) ─────────────
+
+export interface CompareSnapshotSummary {
+  readonly weeks: number
+  readonly sessions: number
+  readonly turns: number
+  readonly agentHours: number
+  readonly activeDays: number
+  readonly currentStreakDays: number
+  readonly cacheHitRate: number | null
+  readonly diffKeptRate: number | null
+  readonly steeredRate: number | null
+  readonly undoRate: number | null
+  readonly harnesses: ReadonlyArray<{
+    readonly harness: string
+    readonly turns: number
+    readonly sharePct: number
+    readonly diffKeptRate: number | null
+  }>
+  readonly models: ReadonlyArray<{
+    readonly harness: string
+    readonly model: string
+    readonly turns: number
+    readonly cacheHitRate: number | null
+    readonly diffKeptRate: number | null
+  }>
+  readonly topTools: ReadonlyArray<{
+    readonly name: string
+    readonly calls: number
+    readonly errors: number
+  }>
+  readonly topFailedCommands: ReadonlyArray<{
+    readonly key: string
+    readonly count: number
+    readonly sessions: number
+  }>
+  readonly skillsUsed: ReadonlyArray<{
+    readonly slug: string
+    readonly name: string
+    readonly kind: CatalogItemKind
+    readonly invocations: number
+    readonly steeredRate: number | null
+  }>
+  readonly localInventory: {
+    readonly skills: number
+    readonly agents: number
+    readonly rules: number
+    readonly mcpServers: number
+  }
+}
+
+export interface CompareSnapshotInsight {
+  readonly id: string
+  readonly category: "strength" | "opportunity" | "friction" | "skill"
+  readonly tone: "success" | "warning" | "destructive" | "neutral"
+  readonly title: string
+  readonly detail: string
+  readonly action?: string
+}
+
+export interface CompareSnapshotRequest {
+  readonly weeks?: number
+  readonly summary: CompareSnapshotSummary
+  readonly compareInput: BenchmarkCompareRequest
+  readonly clientVersion?: string
+}
+
+export interface CompareSnapshotResponse {
+  readonly id: string
+  readonly url: string
+  readonly handle: string | null
+  readonly weeks: number
+  readonly createdAt: string
+  readonly expiresAt: string
+  readonly summary: CompareSnapshotSummary
+  readonly comparison: BenchmarkCompareResponse
+  readonly insights: ReadonlyArray<CompareSnapshotInsight>
+}
+
 export type SyncQueueMessage =
   | {
       readonly type: "org_sync_installation"

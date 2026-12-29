@@ -4,6 +4,17 @@ Harness-agnostic CLI for coding agent analytics, skill/agent/rule management, an
 
 Works across Claude Code, Codex, OpenCode, Antigravity, Pi, Cursor, and GitHub Copilot.
 
+## Quick Start (zero install)
+
+Scan your local harness logs, strip all prompts/code/secrets, and open a live comparison & insights page:
+
+```sh
+npx @getmi/skills try
+# or: bunx @getmi/skills try
+# or: pnpm dlx @getmi/skills try
+# or: curl -fsSL https://skills.getmi.dev/try | sh
+```
+
 ## Install
 
 ### Homebrew (macOS & Linux)

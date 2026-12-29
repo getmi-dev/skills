@@ -10,6 +10,7 @@ import { runNotify } from "./notify"
 import { runShare, runStatus } from "./share"
 import { runAgents, runRules, runSkills } from "./skills"
 import { runStats } from "./stats"
+import { runTry } from "./try"
 import { runUpdate } from "./update"
 import { runWebhooks } from "./webhooks"
 
@@ -36,6 +37,7 @@ Discovery & Management:
   orgs              List and sync private GitHub Organization workspaces
 
 Analytics & Sharing:
+  try               One-shot scan & upload to open a live community comparison and insights page
   stats             Cross-harness local analytics (Claude, Codex, OpenCode, Antigravity, Pi, Cursor, Copilot + mi.db)
   improve           Mine local sessions & PR reviews for AGENTS.md, permission, skill, agent & routing improvements
   share             Sign & upload sanitized weekly rollups (backfills up to 12w by default, max 16w)
@@ -83,6 +85,8 @@ export async function runCli(argv: string[], cwd = process.cwd()): Promise<numbe
     return await runSkills([cmd, ...rest], cwd)
   }
   switch (cmd) {
+    case "try":
+      return await runTry(rest, cwd)
     case "stats":
       return await runStats(rest, cwd)
     case "improve":
@@ -130,6 +134,7 @@ export async function runCli(argv: string[], cwd = process.cwd()): Promise<numbe
 }
 
 export { runStats } from "./stats"
+export { runTry } from "./try"
 export { runImprove } from "./improve"
 export { runSkills, runAgents, runRules } from "./skills"
 export { runShare, runStatus } from "./share"

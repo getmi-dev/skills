@@ -30,6 +30,7 @@ jobs:
               "packages/shared/package.json",
               "packages/core/package.json",
               "packages/cli/package.json",
+              "packages/npm/package.json",
             ]
             for (const file of files) {
               const pkg = await Bun.file(file).json()
