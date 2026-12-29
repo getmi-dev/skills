@@ -1,5 +1,4 @@
-import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { parseArgs } from "node:util"
@@ -13,6 +12,8 @@ import {
   type SkillSecurityScanResult,
 } from "@mi-share/shared"
 import { loadConfig, resolveAuthToken, resolveServerUrl } from "./config"
+import { runInstallCommand } from "./install"
+import type { InstallPromptAdapter } from "./prompt"
 
 export const SKILLS_HELP = `skills <subcommand> [options]
 
@@ -20,6 +21,8 @@ Search, discover, inspect, check, publish, and install skills, custom agents, an
 all harnesses and the Skills community/org catalog.
 
 Subcommands:
+  add <target>              Install a skill, agent, or rule (GitHub owner/repo, local path, or slug; alias: \`install\`)
+  install <target>          Install a skill, agent, or rule from GitHub, local path, or Skills catalog
   search [query]            Search & filter community/org skills, agents & rules (alias: \`browse\`)
   browse [query]            Browse indexed community/org skills, agents & rules
   list                      List discovered local skills, agents, rules, and MCP servers
@@ -28,13 +31,22 @@ Subcommands:
   diff <aSlug> <bSlug>      Show a line-by-line diff between two local or remote items
   check <path>              Run the 4-layer security & secret scanner on a local file (+ sibling scripts)
   submit <owner/repo>       Submit a public GitHub repository to be crawled & indexed
-  install <slug|owner/repo> Install a skill, agent, or rule from Skills catalog (or GitHub repo)
   publish <path>            Run 4-layer security scan and publish/index a local skill, agent, or rule
 
 Options:
+  -s, --skill <slug>        Install specific skill(s) from a repo/path (repeatable, or "*" for all)
+      --agent <slug>        Install a specific custom agent from an owner/repo
+      --rule <slug>         Install a specific rule from an owner/repo
+  -g, --global              Install into user home (~/.agents/skills) without prompting
+      --project             Install into project (./.agents/skills) or filter local \`list\` to project
+      --harness <name>      Filter \`search\`/\`browse\` or link installed skill into harness(es) (repeatable, or "*")
+      --copy                Copy files instead of symlinking when linking into harness directories
+  -y, --yes                 Skip interactive prompts (defaults to project scope + canonical .agents/skills)
+      --all                 Install all skills discovered in the target repo/path
+  -l, --list                List available skills in a target repo/path without installing
+      --target <path>       Custom destination path for \`add\` / \`install\`
       --q <query>           Search query (or pass positional query to \`search\` / \`browse\`)
       --kind <kind>         Filter kind (skill|agent|rule|mcp|plugin|tool|permission)
-      --harness <name>      Filter \`search\`/\`browse\` or target harness for \`install\`
       --tag <tag>           Filter by tag
       --repo <owner/repo>   Filter by GitHub repository
       --author <handle>     Filter by author handle
@@ -44,16 +56,10 @@ Options:
       --source <src>        Filter org catalog source (org_repo|observed)
       --sort <mode>         featured | popular | quality | ecosystem | stars | recent
       --limit <n>           Max results to show (default: 25, max: 100)
-      --project             Filter local \`list\` to project-scoped items only
       --local               Search local inventory only (for \`search\`)
       --remote              Force remote catalog lookup (for \`inspect\` and \`diff\`)
       --content             Print full markdown content (for \`inspect\`)
-      --skill <slug>        Install a specific skill from an owner/repo
-      --agent <slug>        Install a specific agent from an owner/repo
-      --rule <slug>         Install a specific rule from an owner/repo
-      --target <path>       Custom destination path for \`install\`
-      --global              Install skill/agent/rule into user home (~/.agents / harness home)
-      --via-npx             Force \`npx skills add\` when installing a GitHub repo
+      --via-npx             Force third-party \`npx skills add\` when installing a GitHub repo
       --allow-quarantined   Allow installing a quarantined item after review
       --submit              Immediately index the detected GitHub repo (for \`publish\`)
       --strict              Treat quarantined findings as exit code 1 (for \`check\`)
@@ -105,6 +111,9 @@ export interface CatalogCommandOptions {
   readonly scope?: "all" | "agent" | "rule"
   readonly homeDir?: string
   readonly fetchFn?: typeof fetch
+  readonly promptAdapter?: InstallPromptAdapter
+  readonly interactiveOverride?: boolean
+  readonly cloneRepoFn?: (repo: string, ref: string | undefined, destDir: string) => boolean
 }
 
 export async function runAgents(
@@ -178,158 +187,10 @@ function scanLocalArtifact(filePath: string, content: string, fields?: Record<st
   return scanSkillSecurity(content, { fields, siblingFiles })
 }
 
-function looksLikeGitHubRepo(input: string): boolean {
-  const clean = input.trim().replace(/\.git$/, "").replace(/\/+$/, "")
-  return (
-    /^https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/i.test(clean) ||
-    /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(clean)
-  )
-}
-
 function normalizeRepoArg(input: string): string {
   const clean = input.trim().replace(/\.git$/, "").replace(/\/+$/, "")
   const m = /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/i.exec(clean)
   return m?.[1] ?? clean
-}
-
-function resolveInstallDestination(
-  item: Pick<CatalogItem, "kind" | "slug">,
-  options: {
-    readonly cwd: string
-    readonly homeDir: string
-    readonly harness?: string
-    readonly global: boolean
-    readonly target?: string
-  },
-): { readonly absPath: string; readonly displayPath: string; readonly appendBlock: boolean } {
-  const safeSlug = item.slug.replace(/[^a-z0-9_-]/gi, "-") || "item"
-  const harness = options.harness?.trim().toLowerCase()
-
-  if (options.target?.trim()) {
-    const absPath = path.resolve(options.cwd, options.target.trim())
-    return {
-      absPath,
-      displayPath: options.target.trim(),
-      appendBlock: item.kind === "rule" && !/\.(?:mdc)$/i.test(absPath),
-    }
-  }
-
-  const baseDir = options.global ? options.homeDir : options.cwd
-
-  if (item.kind === "rule") {
-    let rel: string
-    let appendBlock = true
-    if (harness === "claude") {
-      rel = options.global ? path.join(".claude", "CLAUDE.md") : "CLAUDE.md"
-    } else if (harness === "cursor") {
-      rel = path.join(".cursor", "rules", `${safeSlug}.mdc`)
-      appendBlock = false
-    } else if (harness === "copilot") {
-      rel = options.global
-        ? path.join(".copilot", "rules", `${safeSlug}.md`)
-        : path.join(".github", "copilot-instructions.md")
-      appendBlock = !options.global
-    } else if (harness === "codex") {
-      rel = options.global ? path.join(".codex", "AGENTS.md") : path.join(".codex", "instructions.md")
-    } else if (harness === "opencode") {
-      rel = options.global ? path.join(".config", "opencode", "AGENTS.md") : "AGENTS.md"
-    } else if (harness === "mi") {
-      rel = options.global ? path.join(".config", "mi", "AGENTS.md") : "AGENTS.md"
-    } else {
-      rel = options.global ? path.join(".agents", "AGENTS.md") : "AGENTS.md"
-    }
-    return { absPath: path.resolve(baseDir, rel), displayPath: options.global ? `~/${rel}` : rel, appendBlock }
-  }
-
-  if (item.kind === "agent") {
-    let rel: string
-    if (harness === "opencode") {
-      rel = options.global
-        ? path.join(".config", "opencode", "agents", `${safeSlug}.md`)
-        : path.join(".opencode", "agents", `${safeSlug}.md`)
-    } else if (harness === "mi") {
-      rel = options.global
-        ? path.join(".config", "mi", "agents", `${safeSlug}.md`)
-        : path.join(".mi", "agents", `${safeSlug}.md`)
-    } else if (harness === "codex") {
-      rel = path.join(".codex", "agents", `${safeSlug}.md`)
-    } else if (harness === "cursor") {
-      rel = path.join(".cursor", "agents", `${safeSlug}.md`)
-    } else if (harness === "copilot") {
-      rel = options.global
-        ? path.join(".copilot", "agents", `${safeSlug}.md`)
-        : path.join(".github", "agents", `${safeSlug}.md`)
-    } else if (harness === "antigravity") {
-      rel = options.global
-        ? path.join(".gemini", "config", "agents", `${safeSlug}.md`)
-        : path.join(".agents", "agents", `${safeSlug}.md`)
-    } else if (harness === "pi") {
-      rel = options.global
-        ? path.join(".pi", "agent", "agents", `${safeSlug}.md`)
-        : path.join(".agents", "agents", `${safeSlug}.md`)
-    } else if (harness === "claude") {
-      rel = path.join(".claude", "agents", `${safeSlug}.md`)
-    } else {
-      rel = options.global
-        ? path.join(".agents", "agents", `${safeSlug}.md`)
-        : path.join(".claude", "agents", `${safeSlug}.md`)
-    }
-    return { absPath: path.resolve(baseDir, rel), displayPath: options.global ? `~/${rel}` : rel, appendBlock: false }
-  }
-
-  // Skill (default)
-  let rel: string
-  if (harness === "claude") {
-    rel = path.join(".claude", "skills", safeSlug, "SKILL.md")
-  } else if (harness === "codex") {
-    rel = path.join(".codex", "skills", safeSlug, "SKILL.md")
-  } else if (harness === "cursor") {
-    rel = path.join(".cursor", "skills", safeSlug, "SKILL.md")
-  } else if (harness === "opencode" && options.global) {
-    rel = path.join(".config", "opencode", "skills", safeSlug, "SKILL.md")
-  } else if (harness === "antigravity" && options.global) {
-    rel = path.join(".gemini", "config", "skills", safeSlug, "SKILL.md")
-  } else if (harness === "pi" && options.global) {
-    rel = path.join(".pi", "agent", "skills", safeSlug, "SKILL.md")
-  } else if (harness === "copilot" && options.global) {
-    rel = path.join(".copilot", "skills", safeSlug, "SKILL.md")
-  } else {
-    rel = path.join(".agents", "skills", safeSlug, "SKILL.md")
-  }
-  return { absPath: path.resolve(baseDir, rel), displayPath: options.global ? `~/${rel}` : rel, appendBlock: false }
-}
-
-function writeInstalledCatalogItem(
-  item: Pick<CatalogItem, "kind" | "slug" | "githubRepo" | "content">,
-  dest: { readonly absPath: string; readonly displayPath: string; readonly appendBlock: boolean },
-): "created" | "updated" | "appended" | "written" {
-  if (dest.appendBlock) {
-    const markerKey = `${item.githubRepo ?? "community"}#${item.slug}`
-    const startMarker = `<!-- skills-rule: ${markerKey} -->`
-    const endMarker = `<!-- /skills-rule: ${markerKey} -->`
-    const block = `${startMarker}\n${item.content.trim()}\n${endMarker}`
-
-    if (existsSync(dest.absPath)) {
-      const existing = readFileSync(dest.absPath, "utf8")
-      const startIdx = existing.indexOf(startMarker)
-      const endIdx = existing.indexOf(endMarker)
-      if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
-        const nextContent = existing.slice(0, startIdx) + block + existing.slice(endIdx + endMarker.length)
-        writeFileSync(dest.absPath, nextContent, "utf8")
-        return "updated"
-      }
-      const sep = existing.endsWith("\n\n") ? "" : existing.endsWith("\n") ? "\n" : "\n\n"
-      writeFileSync(dest.absPath, `${existing}${sep}${block}\n`, "utf8")
-      return "appended"
-    }
-    mkdirSync(path.dirname(dest.absPath), { recursive: true })
-    writeFileSync(dest.absPath, `${block}\n`, "utf8")
-    return "created"
-  }
-
-  mkdirSync(path.dirname(dest.absPath), { recursive: true })
-  writeFileSync(dest.absPath, item.content, "utf8")
-  return "written"
 }
 
 function formatCatalogRow(item: CatalogItem): string {
@@ -432,18 +293,22 @@ async function runCatalogCommand(
     content: boolean
     q?: string
     kind?: string
-    harness?: string
+    harness?: string[]
     tag?: string
     repo?: string
     author?: string
     claimed?: string
     "has-telemetry": boolean
     source?: string
-    skill?: string
+    skill?: string[]
     agent?: string
     rule?: string
     target?: string
     global: boolean
+    yes: boolean
+    all: boolean
+    list: boolean
+    copy: boolean
     "via-npx": boolean
     "allow-quarantined": boolean
     submit: boolean
@@ -470,18 +335,22 @@ async function runCatalogCommand(
         content: { type: "boolean", default: false },
         q: { type: "string" },
         kind: { type: "string" },
-        harness: { type: "string" },
+        harness: { type: "string", multiple: true },
         tag: { type: "string" },
         repo: { type: "string" },
         author: { type: "string" },
         claimed: { type: "string" },
         "has-telemetry": { type: "boolean", default: false },
         source: { type: "string" },
-        skill: { type: "string" },
+        skill: { type: "string", short: "s", multiple: true },
         agent: { type: "string" },
         rule: { type: "string" },
         target: { type: "string" },
-        global: { type: "boolean", default: false },
+        global: { type: "boolean", short: "g", default: false },
+        yes: { type: "boolean", short: "y", default: false },
+        all: { type: "boolean", default: false },
+        list: { type: "boolean", short: "l", default: false },
+        copy: { type: "boolean", default: false },
         "via-npx": { type: "boolean", default: false },
         "allow-quarantined": { type: "boolean", default: false },
         submit: { type: "boolean", default: false },
@@ -546,9 +415,9 @@ async function runCatalogCommand(
               ? [...inventory.skills]
               : [...inventory.skills, ...inventory.agents, ...inventory.rules]
       if (values.project) pool = pool.filter((i) => i.origin === "project")
-      if (values.harness) {
-        const h = values.harness.trim().toLowerCase()
-        pool = pool.filter((i) => (i.harness ?? "").toLowerCase() === h)
+      if (values.harness && values.harness.length > 0) {
+        const harnessSet = new Set(values.harness.flatMap((x) => x.split(",")).map((x) => x.trim().toLowerCase()).filter(Boolean))
+        pool = pool.filter((i) => harnessSet.has((i.harness ?? "").toLowerCase()))
       }
       if (values.tag) {
         const t = values.tag.trim().toLowerCase()
@@ -591,7 +460,8 @@ async function runCatalogCommand(
     const sp = new URLSearchParams()
     if (effectiveQuery) sp.set("q", effectiveQuery)
     if (effectiveKind) sp.set("kind", effectiveKind)
-    if (values.harness) sp.set("harness", values.harness)
+    const firstHarness = values.harness?.[0]?.trim()
+    if (firstHarness) sp.set("harness", firstHarness)
     if (values.tag) sp.set("tag", values.tag)
     if (values.repo) sp.set("repo", normalizeRepoArg(values.repo))
     if (values.author) sp.set("author", values.author.replace(/^@/, ""))
@@ -663,186 +533,44 @@ async function runCatalogCommand(
     return submitRepoToCatalog(repo, server, token, fetchFn, cmdLabel, format)
   }
 
-  // ── Install skill, agent, or rule (by slug/id OR owner/repo) ───────────────
+  // ── Add / Install skill, agent, or rule (GitHub repo, local path, or catalog slug) ──
 
-  if (sub === "install") {
-    const targetArg = positionals[1]?.trim()
-    if (!targetArg) {
-      console.error(
-        `${cmdLabel} install: provide a catalog slug or GitHub repo (e.g. \`${cmdLabel} install python-pytest\` or \`${cmdLabel} install owner/repo\`).`,
-      )
-      return 2
-    }
-    if (orgSlug && !token) {
-      console.error(`${cmdLabel} install --org ${orgSlug}: GitHub login required. Run \`skills login\` first.`)
-      return 1
-    }
-
-    const isRepoInput = looksLikeGitHubRepo(targetArg)
-    const repo = isRepoInput ? normalizeRepoArg(targetArg) : null
-
-    // Optional explicit `npx skills add` delegation for public repos
-    if (values["via-npx"]) {
-      if (!repo || orgSlug) {
-        console.error(`${cmdLabel} install --via-npx requires a public GitHub owner/repo.`)
-        return 2
-      }
-      const npx = Bun.which("npx") ?? Bun.which("bunx")
-      if (!npx) {
-        console.error(`${cmdLabel} install: neither \`npx\` nor \`bunx\` found on PATH.`)
-        return 1
-      }
-      const targetItem = values.skill?.trim() || values.agent?.trim() || null
-      const args = targetItem ? ["skills", "add", repo, "--skill", targetItem] : ["skills", "add", repo]
-      const proc = spawnSync(npx, args, { cwd, stdio: "inherit" })
-      return proc.status ?? 0
-    }
-
-    const preferredKind =
-      values.kind?.trim() ||
-      (ruleOnly || typeof values.rule === "string"
-        ? "rule"
-        : agentOnly || typeof values.agent === "string"
-          ? "agent"
-          : typeof values.skill === "string"
-            ? "skill"
-            : undefined)
-
-    const requestedSlug =
-      values.rule?.trim() || values.agent?.trim() || values.skill?.trim() || (!isRepoInput ? targetArg : undefined)
-
-    let matched: CatalogItem | null = null
-    try {
-      if (!isRepoInput) {
-        // Direct lookup by slug or catalog ID
-        const detailRes = await fetchFn(`${catalogBase}/${encodeURIComponent(targetArg)}`, { headers: catalogHeaders })
-        if (detailRes.ok) {
-          const detail = (await detailRes.json()) as { item?: CatalogItem }
-          if (detail.item && (!preferredKind || detail.item.kind === preferredKind)) {
-            matched = detail.item
-          }
-        }
-        if (!matched) {
-          // Fallback to filtered catalog query (handles same slug across different kinds)
-          const sp = new URLSearchParams({ q: targetArg })
-          if (preferredKind) sp.set("kind", preferredKind)
-          const listRes = await fetchFn(`${catalogBase}?${sp.toString()}`, { headers: catalogHeaders })
-          if (listRes.ok) {
-            const listData = (await listRes.json()) as { items?: CatalogItem[] }
-            const items = listData.items ?? []
-            matched =
-              items.find(
-                (i) =>
-                  i.slug.toLowerCase() === targetArg.toLowerCase() &&
-                  (!preferredKind || i.kind === preferredKind),
-              ) ??
-              items.find((i) => !preferredKind || i.kind === preferredKind) ??
-              null
-          }
-        }
-      } else if (repo) {
-        const sp = new URLSearchParams({ repo })
-        if (preferredKind) sp.set("kind", preferredKind)
-        if (requestedSlug) sp.set("q", requestedSlug)
-        const res = await fetchFn(`${catalogBase}?${sp.toString()}`, { headers: catalogHeaders })
-        if (!res.ok) {
-          const errData = (await res.json().catch(() => ({}))) as { error?: string }
-          console.error(`${cmdLabel} install: ${errData.error || `HTTP ${res.status}`}`)
-          return 1
-        }
-        const data = (await res.json()) as { items?: CatalogItem[] }
-        const candidates = (data.items ?? []).filter(
-          (i) =>
-            (!preferredKind || i.kind === preferredKind) &&
-            (i.githubRepo ?? "").toLowerCase() === repo.toLowerCase(),
-        )
-        matched = requestedSlug
-          ? candidates.find((i) => i.slug.toLowerCase() === requestedSlug.toLowerCase()) ?? candidates[0] ?? null
-          : candidates[0] ?? null
-      }
-    } catch (error) {
-      console.error(
-        `${cmdLabel} install: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`,
-      )
-      return 1
-    }
-
-    if (!matched || !matched.content) {
-      // For unindexed public GitHub skill repos, gracefully fall back to `npx skills add`
-      if (repo && !orgSlug && preferredKind !== "rule" && preferredKind !== "agent") {
-        const npx = Bun.which("npx") ?? Bun.which("bunx")
-        if (npx) {
-          console.log(`Not yet indexed on ${server}; falling back to \`${path.basename(npx)} skills add ${repo}\`...`)
-          const targetItem = values.skill?.trim() || null
-          const args = targetItem ? ["skills", "add", repo, "--skill", targetItem] : ["skills", "add", repo]
-          const proc = spawnSync(npx, args, { cwd, stdio: "inherit" })
-          return proc.status ?? 0
-        }
-      }
-      console.error(
-        `${cmdLabel} install: ${preferredKind ?? "item"} ${requestedSlug ? `"${requestedSlug}" ` : ""}not found${repo ? ` in ${repo}` : ""}.`,
-      )
-      return 1
-    }
-
-    // 4-layer client-side security verification before writing to disk
-    const sec = scanSkillSecurity(matched.content, {
-      fields: { name: matched.name, description: matched.description },
-      verifiedOrg: matched.verifiedOrg,
-    })
-    if (!sec.ok) {
-      console.error(`BLOCKED: 4-layer security scanner rejected ${matched.slug} (${sec.findings.length} finding(s)):`)
-      for (const f of sec.findings) console.error(`  - [${f.severity}:${f.code}] ${f.message}`)
-      return 1
-    }
-    if ((sec.status === "quarantine" || matched.securityStatus === "quarantine") && !values["allow-quarantined"]) {
-      console.error(
-        `QUARANTINED: ${matched.slug} has security warnings requiring review. Inspect with \`${cmdLabel} inspect ${matched.slug} --remote --content\` or re-run with --allow-quarantined.`,
-      )
-      for (const f of sec.findings) console.error(`  - [${f.severity}:${f.code}] ${f.message}`)
-      return 1
-    }
-
-    const dest = resolveInstallDestination(matched, {
+  if (sub === "install" || sub === "add") {
+    return await runInstallCommand({
+      subcommand: sub,
+      targetArg: positionals[1]?.trim(),
+      cmdLabel,
+      scope,
       cwd,
       homeDir,
-      harness: values.harness,
-      global: values.global,
-      target: values.target,
+      server,
+      orgSlug,
+      token,
+      catalogBase,
+      catalogHeaders,
+      format,
+      fetchFn,
+      isCustomFetch: opts.fetchFn !== undefined,
+      ...(opts.promptAdapter ? { promptAdapter: opts.promptAdapter } : {}),
+      ...(opts.interactiveOverride !== undefined ? { interactiveOverride: opts.interactiveOverride } : {}),
+      ...(opts.cloneRepoFn ? { cloneRepoFn: opts.cloneRepoFn } : {}),
+      flags: {
+        kind: values.kind,
+        skill: values.skill,
+        agent: values.agent,
+        rule: values.rule,
+        harness: values.harness,
+        target: values.target,
+        global: values.global,
+        project: values.project,
+        yes: values.yes,
+        all: values.all,
+        list: values.list,
+        copy: values.copy,
+        viaNpx: values["via-npx"],
+        allowQuarantined: values["allow-quarantined"],
+      },
     })
-    const action = writeInstalledCatalogItem(matched, dest)
-
-    if (format === "json") {
-      process.stdout.write(
-        `${JSON.stringify(
-          {
-            ok: true,
-            action,
-            kind: matched.kind,
-            slug: matched.slug,
-            githubRepo: matched.githubRepo,
-            path: dest.absPath,
-            securityStatus: sec.status,
-          },
-          null,
-          2,
-        )}\n`,
-      )
-      return 0
-    }
-
-    const refLabel = `${matched.githubRepo ?? "community"}#${matched.slug}`
-    const orgNote = orgSlug ? ` from org ${orgSlug}` : ""
-    if (matched.kind === "rule" && dest.appendBlock) {
-      const verb = action === "updated" ? "Updated" : action === "created" ? "Created" : "Appended"
-      console.log(`${verb} rule ${refLabel}${orgNote} in ${dest.displayPath}.`)
-    } else {
-      console.log(`Installed ${matched.kind} ${refLabel}${orgNote} to ${dest.displayPath}.`)
-    }
-    if (sec.findings.length > 0) {
-      console.warn(`Note: ${sec.findings.length} security warning(s) on ${matched.slug}; review before running scripts.`)
-    }
-    return 0
   }
 
   // ── Publish local skill / agent / rule ─────────────────────────────────────
@@ -946,9 +674,9 @@ async function runCatalogCommand(
     const filterLocal = (items: ReadonlyArray<LocalSkillRecord>) => {
       let out = [...items]
       if (values.project) out = out.filter((i) => i.origin === "project")
-      if (values.harness) {
-        const h = values.harness.trim().toLowerCase()
-        out = out.filter((i) => (i.harness ?? "").toLowerCase() === h)
+      if (values.harness && values.harness.length > 0) {
+        const harnessSet = new Set(values.harness.flatMap((x) => x.split(",")).map((x) => x.trim().toLowerCase()).filter(Boolean))
+        out = out.filter((i) => harnessSet.has((i.harness ?? "").toLowerCase()))
       }
       if (values.tag) {
         const t = values.tag.trim().toLowerCase()
