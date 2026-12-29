@@ -592,5 +592,5 @@ export function shouldShowLogo(argv: ReadonlyArray<string>, env: NodeJS.ProcessE
 }
 
 export function printSkillsLogo(version: string): void {
-  process.stdout.write(`${renderSkillsLogo({ version })}\n\n`)
+  process.stdout.write(`\n${renderSkillsLogo({ version })}\n\n`)
 }

@@ -419,6 +419,8 @@ describe("skills CLI logo: high-fidelity pixel graphics + half-block fallback", 
     }
     try {
       expect(await runCli(["--help"])).toBe(0)
+      expect(out.startsWith("\n")).toBe(true)
+      expect(out.startsWith("\n\n")).toBe(false)
       expect(out).toContain("skills.getmi.dev")
       expect(out).toContain("add <target>")
 
