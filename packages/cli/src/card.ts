@@ -2,15 +2,15 @@
 // for the developer stack card (stack/compact/strip/badge), monthly recap card, and linked skill outcome badges.
 import { parseArgs } from "node:util"
 import { discoverLocalSkills, type LocalSkillRecord } from "@mi-share/core"
-import { loadAuth, loadConfig } from "./config"
+import { loadAuth, loadConfig, resolveServerUrl } from "./config"
 
 export const CARD_HELP = `skills card [handle] [options]
 
-Print ready-to-paste GitHub README Markdown snippets for your Mi Skills developer stack card,
+Print ready-to-paste GitHub README Markdown snippets for your Skills developer stack card,
 monthly recap card, and linked local skill outcome badges.
 
 Options:
-      --server <url>              Override Mi Skills server URL (default: configured server)
+      --server <url>              Override Skills server URL (default: configured server)
       --theme <dark|light|auto>   SVG card and badge theme (default: dark; auto uses <picture>)
       --layout <kind>             stack | compact | strip | badge (default: stack)
       --style <style>             flat | for-the-badge (default: flat)
@@ -86,14 +86,14 @@ export function formatCardSnippets(input: CardSnippetInput): string {
 
   const layoutNote = layout !== "stack" ? `, ${layout} layout` : ""
   const lines: string[] = [
-    `## Mi Skills README Snippets (@${cleanHandle}, ${input.theme} theme${layoutNote})`,
+    `## Skills README Snippets (@${cleanHandle}, ${input.theme} theme${layoutNote})`,
     "",
     "### Developer Stack Card",
-    renderEmbed(`@${cleanHandle} Mi Skills stack card`, cardUrlFor("light"), cardUrlFor("dark"), profileUrl, input.theme),
+    renderEmbed(`@${cleanHandle} Skills stack card`, cardUrlFor("light"), cardUrlFor("dark"), profileUrl, input.theme),
     "",
     `### Agentic Recap (${input.weeks}w)`,
     renderEmbed(
-      `@${cleanHandle} Mi Skills ${input.weeks}-week recap`,
+      `@${cleanHandle} Skills ${input.weeks}-week recap`,
       recapUrlFor("light"),
       recapUrlFor("dark"),
       profileUrl,
@@ -120,7 +120,7 @@ export function formatCardSnippets(input: CardSnippetInput): string {
           ["style", style !== "flat" ? style : undefined],
         ])}`
       const catalogUrl = `${base}/catalog/${encodeURIComponent(sk.slug)}`
-      lines.push(renderEmbed(`Mi Skills: ${sk.name}`, badgeUrlFor("light"), badgeUrlFor("dark"), catalogUrl, input.theme))
+      lines.push(renderEmbed(`Skills: ${sk.name}`, badgeUrlFor("light"), badgeUrlFor("dark"), catalogUrl, input.theme))
     }
   } else {
     lines.push(
@@ -200,7 +200,7 @@ export function runCard(argv: string[], cwd = process.cwd()): number {
 
   const cfg = loadConfig()
   const auth = loadAuth()
-  const server = (values.server ?? cfg.server).replace(/\/$/, "")
+  const server = resolveServerUrl(cfg, values.server)
   const rawHandle = positionals[0] ?? auth.handle
   const handle = rawHandle?.replace(/^@/, "").trim()
 

@@ -7,11 +7,11 @@ import {
   type ApiKeySummary,
   type CreateApiKeyResponse,
 } from "@mi-share/shared"
-import { loadAuth, loadConfig } from "./config"
+import { loadAuth, loadConfig, resolveServerUrl } from "./config"
 
 export const KEYS_HELP = `mi-share keys <subcommand> [options]
 
-Manage scoped personal API keys (\`mish_...\`) for Mi Skills custom app integrations.
+Manage scoped personal API keys (\`mish_...\`) for Skills custom app integrations.
 
 Subcommands:
   create --name <name> [--scopes <csv>]   Create a new scoped API key (raw key shown once)
@@ -21,7 +21,7 @@ Subcommands:
 Options:
       --name <name>        Key label for \`create\` (1-64 characters)
       --scopes <list>      Comma-separated scopes (${API_KEY_SCOPES.join(",")})
-      --server <url>       Override Mi Skills server URL
+      --server <url>       Override Skills server URL
       --format <fmt>       text | json (default: text)
   -h, --help               Show this help`
 
@@ -92,7 +92,7 @@ export async function runKeys(argv: string[], options: KeysCliOptions = {}): Pro
   const cfg = loadConfig(options.homeDir)
   const auth = loadAuth(options.homeDir)
   const token = auth.accessToken ?? process.env.MI_SKILLS_API_KEY ?? process.env.MI_HUB_API_KEY
-  const server = (values.server ?? cfg.server).replace(/\/$/, "")
+  const server = resolveServerUrl(cfg, values.server)
   const fetchFn = options.fetchFn ?? fetch
 
   if (!token) {

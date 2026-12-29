@@ -1,4 +1,4 @@
-// Hard physical & temporal invariants and anomaly quarantine rules for Mi Skills telemetry ingest.
+// Hard physical & temporal invariants and anomaly quarantine rules for Skills telemetry ingest.
 // Worker-safe (zero Node built-ins) so both CLI and Cloudflare Workers/Bun server enforce identical bounds.
 import { isoWeekFromDate } from "./format"
 import type { PublicStatsUploadPayload } from "./types"

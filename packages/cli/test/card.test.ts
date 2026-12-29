@@ -17,16 +17,16 @@ describe("mi-share card CLI command", () => {
     })
 
     expect(out).toContain(
-      "[![@sem-dev Mi Skills stack card](https://skills.getmi.dev/api/v1/card/sem-dev.svg?theme=light)](https://skills.getmi.dev/u/sem-dev)",
+      "[![@sem-dev Skills stack card](https://skills.getmi.dev/api/v1/card/sem-dev.svg?theme=light)](https://skills.getmi.dev/u/sem-dev)",
     )
     expect(out).toContain(
-      "[![@sem-dev Mi Skills 4-week recap](https://skills.getmi.dev/api/v1/recap/sem-dev.svg?weeks=4&theme=light)](https://skills.getmi.dev/u/sem-dev)",
+      "[![@sem-dev Skills 4-week recap](https://skills.getmi.dev/api/v1/recap/sem-dev.svg?weeks=4&theme=light)](https://skills.getmi.dev/u/sem-dev)",
     )
     expect(out).toContain(
-      "[![Mi Skills: python-pytest](https://skills.getmi.dev/api/v1/badge/mi-community/agent-skills/python-pytest.svg?theme=light)](https://skills.getmi.dev/catalog/python-pytest)",
+      "[![Skills: python-pytest](https://skills.getmi.dev/api/v1/badge/mi-community/agent-skills/python-pytest.svg?theme=light)](https://skills.getmi.dev/catalog/python-pytest)",
     )
     expect(out).toContain(
-      "[![Mi Skills: simplify-pr](https://skills.getmi.dev/api/v1/badge/sem-dev/agent-skills/simplify-pr.svg?theme=light)](https://skills.getmi.dev/catalog/simplify-pr)",
+      "[![Skills: simplify-pr](https://skills.getmi.dev/api/v1/badge/sem-dev/agent-skills/simplify-pr.svg?theme=light)](https://skills.getmi.dev/catalog/simplify-pr)",
     )
     expect(out).not.toContain("local-only")
     // Deduplicated

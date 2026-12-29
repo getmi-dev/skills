@@ -14,14 +14,14 @@ import { runTry } from "./try"
 import { runUpdate } from "./update"
 import { runWebhooks } from "./webhooks"
 
-export const ROOT_HELP = `skills — harness-agnostic analytics, workflow improvement, and skill/agent/rule discovery for Mi Skills
+export const ROOT_HELP = `skills — harness-agnostic analytics, workflow improvement, and skill/agent/rule discovery for Skills
 
 Usage:
   skills <command> [options]
 
 Discovery & Management:
   search [query]    Search & filter community/org skills, agents & rules (alias: \`browse\`)
-  browse [query]    Browse indexed community/org skills, agents & rules on Mi Skills
+  browse [query]    Browse indexed community/org skills, agents & rules on Skills
   inspect <slug>    Inspect a local or remote skill, agent, or rule (with 4-layer security & telemetry)
   install <target>  Install a skill, agent, or rule by catalog slug or GitHub owner/repo
   list              List discovered local skills, agents, rules, and MCP servers
@@ -47,11 +47,11 @@ Analytics & Sharing:
 Account & Utilities:
   login             Sign in with GitHub (device flow) to claim /u/<handle>, share stats & submit repos
   logout            Clear saved CLI credentials
-  whoami            Verify active credentials against the Mi Skills server
+  whoami            Verify active credentials against the Skills server
   status            Show detected harnesses, local 30d logs, inventory, device key & auth state
   config            View or update local CLI configuration (~/.config/mi-share/config.json)
   keys              Manage scoped personal API keys (\`mish_...\`) for custom app integrations
-  webhooks          Manage outbound HMAC-SHA256 webhooks on Mi Skills
+  webhooks          Manage outbound HMAC-SHA256 webhooks on Skills
   notify            Opt-in terminal, OSC 9, and desktop notifications + non-blocking shell hook
   update            Opt-in CLI version check, auto-update toggle, and safe self-upgrade helper
   mcp               Start a local zero-dependency MCP server over stdio JSON-RPC 2.0

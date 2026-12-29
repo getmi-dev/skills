@@ -9,6 +9,7 @@ import {
   loadConfig,
   NOTIFICATION_CHANNELS,
   NOTIFICATION_EVENT_KEYS,
+  resolveServerUrl,
   saveConfig,
   type MiShareConfig,
   type NotificationChannel,
@@ -28,7 +29,7 @@ export const DEFAULT_NOTIFICATION_COOLDOWN_MS = 24 * 60 * 60 * 1000
 
 export const NOTIFY_HELP = `mi-share notify <subcommand> [options]
 
-Opt-in terminal, OSC 9, and desktop notifications for Mi Skills events. Disabled by default.
+Opt-in terminal, OSC 9, and desktop notifications for Skills events. Disabled by default.
 
 Subcommands:
   on                             Enable notifications
@@ -42,7 +43,7 @@ Subcommands:
 Options:
       --channels <list>          Comma-separated: ${NOTIFICATION_CHANNELS.join(",")}
       --events <list>            Comma-separated: ${NOTIFICATION_EVENT_KEYS.join(",")} (or all|none)
-      --server <url>             Override Mi Skills server URL (for \`check\`)
+      --server <url>             Override Skills server URL (for \`check\`)
       --shell <name>             Shell dialect for \`shell-hook\` (bash | zsh | fish)
       --dry-run                  Preview notices without sending or updating cooldown timestamps
       --json                     Output JSON (for \`status\` and \`check\`)
@@ -113,7 +114,7 @@ export function escapeAppleScriptString(value: string): string {
 export function formatTerminalNotices(notices: ReadonlyArray<NotificationItem>): string {
   if (notices.length === 0) return ""
   const lines = notices.map((n) => `  • [${n.event}] ${n.message}`)
-  return `Mi Skills notices:\n${lines.join("\n")}\n`
+  return `Skills notices:\n${lines.join("\n")}\n`
 }
 
 export function sendDesktopNotification(
@@ -122,7 +123,7 @@ export function sendDesktopNotification(
 ): DispatchChannelResult {
   const platform = options.platform ?? process.platform
   const exec = options.execFn ?? defaultExec
-  const cleanTitle = sanitizeOsc9Text(notice.title) || "Mi Skills"
+  const cleanTitle = sanitizeOsc9Text(notice.title) || "Skills"
   const cleanBody = sanitizeOsc9Text(notice.message)
 
   if (platform === "linux") {
@@ -225,7 +226,7 @@ export function collectOfflineNotices(
   ) {
     notices.push({
       event: "updateAvailable",
-      title: "Mi Skills CLI Update",
+      title: "Skills CLI Update",
       message: `CLI update available: v${currentVersion} -> v${cfg.autoUpdate.latestVersion} (run \`mi-share update --apply\`).`,
     })
   }
@@ -234,7 +235,7 @@ export function collectOfflineNotices(
     const days = stats.activity.currentStreakDays
     notices.push({
       event: "streakAtRisk",
-      title: "Mi Skills Streak",
+      title: "Skills Streak",
       message: `Your ${days}-day streak is at risk — no agent turns logged today yet.`,
     })
   }
@@ -280,7 +281,7 @@ export async function evaluatePendingNotices(options: {
   const nowDate = options.now ? options.now() : new Date()
   const nowMs = nowDate.getTime()
   const cooldownMs = options.cooldownMs ?? DEFAULT_NOTIFICATION_COOLDOWN_MS
-  const server = (options.server ?? cfg.server).replace(/\/$/, "")
+  const server = resolveServerUrl(cfg, options.server)
   const fetchFn = options.fetchFn ?? fetch
   const currentVersion = options.currentVersion ?? getCurrentCliVersion()
 
@@ -302,7 +303,7 @@ export async function evaluatePendingNotices(options: {
   if (notifyCfg.events.weeklyRecap && stats && stats.turns > 0) {
     candidates.push({
       event: "weeklyRecap",
-      title: "Mi Skills Weekly Recap",
+      title: "Skills Weekly Recap",
       message: `Weekly recap ready: ${stats.turns} turns across ${stats.activity.activeDays} active day(s) — run \`mi-share stats --period 7d\`.`,
     })
   }
@@ -312,7 +313,7 @@ export async function evaluatePendingNotices(options: {
     const days = stats.activity.currentStreakDays
     candidates.push({
       event: "streakAtRisk",
-      title: "Mi Skills Streak",
+      title: "Skills Streak",
       message: `Your ${days}-day streak is at risk — no agent turns logged today yet.`,
     })
   }
@@ -351,7 +352,7 @@ export async function evaluatePendingNotices(options: {
           const suffix = driftedSlugs.length > 3 ? ` (+${driftedSlugs.length - 3} more)` : ""
           candidates.push({
             event: "upstreamDrift",
-            title: "Mi Skills Skill Drift",
+            title: "Skills Drift",
             message: `Upstream drift on ${driftedSlugs.length} linked skill(s): ${preview}${suffix} — run \`mi-share skills inspect ${driftedSlugs[0]}\`.`,
           })
         }
@@ -371,7 +372,7 @@ export async function evaluatePendingNotices(options: {
         const top = forked[0]!
         candidates.push({
           event: "forkAlert",
-          title: "Mi Skills Fork Alert",
+          title: "Skills Fork Alert",
           message: top.bestForkSummary
             ? `Fork alert for ${top.slug}: ${top.bestForkSummary}`
             : `Fork alert: ${forked.length} of your published skill(s) have active community forks (${top.slug}).`,
@@ -392,7 +393,7 @@ export async function evaluatePendingNotices(options: {
     if (latestVersion && isNewerVersion(latestVersion, currentVersion)) {
       candidates.push({
         event: "updateAvailable",
-        title: "Mi Skills CLI Update",
+        title: "Skills CLI Update",
         message: `CLI update available: v${currentVersion} -> v${latestVersion} — run \`mi-share update --apply\`.`,
       })
     }
@@ -496,7 +497,7 @@ export type ShellDialect = "bash" | "zsh" | "fish"
 
 export function generateShellHook(shell: ShellDialect): string {
   if (shell === "bash") {
-    return `# Mi Skills non-blocking notification hook (add to ~/.bashrc)
+    return `# Skills non-blocking notification hook (add to ~/.bashrc)
 _mi_share_notify_hook() {
   local stamp="\${XDG_CACHE_HOME:-\$HOME/.cache}/mi-share-notify.stamp"
   local now
@@ -516,7 +517,7 @@ PROMPT_COMMAND="_mi_share_notify_hook\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}"
   }
 
   if (shell === "zsh") {
-    return `# Mi Skills non-blocking notification hook (add to ~/.zshrc)
+    return `# Skills non-blocking notification hook (add to ~/.zshrc)
 _mi_share_notify_hook() {
   local stamp="\${XDG_CACHE_HOME:-\$HOME/.cache}/mi-share-notify.stamp"
   local now=\${EPOCHSECONDS:-\$(date +%s)}
@@ -535,7 +536,7 @@ add-zsh-hook precmd _mi_share_notify_hook
 `
   }
 
-  return `# Mi Skills non-blocking notification hook (add to ~/.config/fish/config.fish)
+  return `# Skills non-blocking notification hook (add to ~/.config/fish/config.fish)
 function _mi_share_notify_hook --on-event fish_prompt
   set -l cache_dir (set -q XDG_CACHE_HOME; and echo $XDG_CACHE_HOME; or echo $HOME/.cache)
   set -l stamp "$cache_dir/mi-share-notify.stamp"
@@ -767,7 +768,7 @@ export async function runNotify(argv: string[], options: NotifyOptions = {}): Pr
   if (sub === "test") {
     const notice: NotificationItem = {
       event: "test",
-      title: "Mi Skills",
+      title: "Skills",
       message: "Test notification from mi-share CLI.",
     }
     if (values["dry-run"]) {

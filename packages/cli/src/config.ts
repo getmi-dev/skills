@@ -202,11 +202,23 @@ function sanitizeNotifications(raw: unknown): NotificationsConfig | undefined {
   }
 }
 
+export const DEFAULT_SERVER_URL = "https://skills.getmi.dev"
+
+export function resolveEnvServer(): string | undefined {
+  const raw = process.env.MI_SKILLS_SERVER ?? process.env.MI_HUB_SERVER ?? process.env.MI_SHARE_SERVER
+  const trimmed = raw?.trim()
+  return trimmed ? trimmed.replace(/\/$/, "") : undefined
+}
+
+export function resolveServerUrl(cfg: Pick<MiShareConfig, "server">, override?: string): string {
+  return (override?.trim() || resolveEnvServer() || cfg.server || DEFAULT_SERVER_URL).replace(/\/$/, "")
+}
+
 export function loadConfig(homeDir = os.homedir()): MiShareConfig {
   const dir = configDir(homeDir)
   const file = path.join(dir, "config.json")
   const defaults: MiShareConfig = {
-    server: process.env.MI_SKILLS_SERVER ?? process.env.MI_HUB_SERVER ?? process.env.MI_SHARE_SERVER ?? "https://skills.getmi.dev",
+    server: DEFAULT_SERVER_URL,
     defaultMode: "anonymous",
     hideCost: false,
     leaderboardOptIn: false,

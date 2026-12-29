@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { runWhoami } from "../src/auth"
-import { loadConfig, saveAuth } from "../src/config"
+import { loadConfig, resolveServerUrl, saveAuth } from "../src/config"
 import { runClaim, runConfig, runOrgs } from "../src/manage"
 
 const tempDirs: string[] = []
@@ -40,6 +40,29 @@ describe("skills CLI: config, claim, orgs, and whoami commands", () => {
     expect(runConfig(["reset-server"], { homeDir: home })).toBe(0)
     expect(loadConfig(home).server).toBe("https://skills.getmi.dev")
     expect(runConfig(["show", "--json"], { homeDir: home })).toBe(0)
+  })
+
+  test("env server override takes precedence over config.json without persisting to disk", () => {
+    const home = makeTempHome()
+    const prev = process.env.MI_SKILLS_SERVER
+    process.env.MI_SKILLS_SERVER = "http://127.0.0.1:8799/"
+    try {
+      const cfg = loadConfig(home)
+      expect(cfg.server).toBe("https://skills.getmi.dev")
+      expect(resolveServerUrl(cfg)).toBe("http://127.0.0.1:8799")
+      expect(resolveServerUrl(cfg, "https://custom.example/")).toBe("https://custom.example")
+
+      expect(runConfig(["set", "server", "http://localhost:8787"], { homeDir: home })).toBe(0)
+      const updated = loadConfig(home)
+      expect(updated.server).toBe("http://localhost:8787")
+      expect(resolveServerUrl(updated)).toBe("http://127.0.0.1:8799")
+    } finally {
+      if (prev === undefined) delete process.env.MI_SKILLS_SERVER
+      else process.env.MI_SKILLS_SERVER = prev
+    }
+
+    expect(loadConfig(home).server).toBe("http://localhost:8787")
+    expect(resolveServerUrl(loadConfig(home))).toBe("http://localhost:8787")
   })
 
   test("skills claim, orgs, and whoami hit the expected server endpoints with auth", async () => {

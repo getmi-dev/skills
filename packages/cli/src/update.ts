@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import type { CliVersionMetaResponse } from "@mi-share/shared"
 import pkg from "../package.json"
-import { defaultAutoUpdateConfig, loadConfig, saveConfig, type MiShareConfig } from "./config"
+import { defaultAutoUpdateConfig, loadConfig, resolveServerUrl, saveConfig, type MiShareConfig } from "./config"
 
 export const UPDATE_HELP = `mi-share update [options]
 mi-share update auto <on|off|status> [--interval-hours <n>]
@@ -14,10 +14,10 @@ mi-share update auto <on|off|status> [--interval-hours <n>]
 Opt-in CLI version checks and self-update helpers. Disabled by default.
 
 Subcommands & Options:
-      --check                  Check the Mi Skills server for a newer CLI version
+      --check                  Check the Skills server for a newer CLI version
       --apply                  Show or run the CLI upgrade command (safe in local dev checkouts)
       --dry-run                Print the upgrade command without executing it (use with --apply)
-      --server <url>           Override Mi Skills server URL
+      --server <url>           Override Skills server URL
       --json                   Output structured JSON (for --check and auto status)
   auto on [--interval-hours N] Enable periodic CLI update checks (default: 24h)
   auto off                     Disable automatic CLI update checks
@@ -238,7 +238,7 @@ export async function checkCliUpdate(options: {
   readonly persist?: boolean
 } = {}): Promise<VersionCheckResult> {
   const cfg = loadConfig(options.homeDir)
-  const server = options.server ?? cfg.server
+  const server = resolveServerUrl(cfg, options.server)
   const currentVersion = options.currentVersion ?? getCurrentCliVersion()
   const nowIso = (options.now ? options.now() : new Date()).toISOString()
 

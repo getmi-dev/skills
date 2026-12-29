@@ -1,7 +1,15 @@
 // Server-parity management commands: `skills claim`, `skills orgs`, and `skills config`.
 import { parseArgs } from "node:util"
 import { isValidMachineLabel, type CatalogItem, type ClaimableItemSummary } from "@mi-share/shared"
-import { configDir, loadConfig, resolveAuthToken, saveConfig } from "./config"
+import {
+  configDir,
+  DEFAULT_SERVER_URL,
+  loadConfig,
+  resolveAuthToken,
+  resolveEnvServer,
+  resolveServerUrl,
+  saveConfig,
+} from "./config"
 
 export const CLAIM_HELP = `skills claim <subcommand|slug> [options]
 
@@ -14,21 +22,21 @@ Subcommands:
   opt-out <slug|id>         Permanently opt out a repository you own from indexing
 
 Options:
-      --server <url>        Override Mi Skills API server URL
+      --server <url>        Override Skills API server URL
       --format <fmt>        text | json (default: text)
       --json                Shortcut for --format json
   -h, --help                Show this help`
 
 export const ORGS_HELP = `skills orgs <subcommand> [options]
 
-List and sync private GitHub Organization workspaces connected to Mi Skills.
+List and sync private GitHub Organization workspaces connected to Skills.
 
 Subcommands:
   list                      List your accessible private GitHub Organizations (default)
   sync <org-slug>           Trigger a repository sync for a connected organization
 
 Options:
-      --server <url>        Override Mi Skills API server URL
+      --server <url>        Override Skills API server URL
       --format <fmt>        text | json (default: text)
       --json                Shortcut for --format json
   -h, --help                Show this help`
@@ -52,8 +60,6 @@ export interface ManageCliOptions {
   readonly homeDir?: string
   readonly fetchFn?: typeof fetch
 }
-
-const DEFAULT_SERVER_URL = "https://skills.getmi.dev"
 
 export async function runClaim(argv: string[], options: ManageCliOptions = {}): Promise<number> {
   let values: { server?: string; format: string; json: boolean; help: boolean }
@@ -90,7 +96,7 @@ export async function runClaim(argv: string[], options: ManageCliOptions = {}): 
 
   const cfg = loadConfig(options.homeDir)
   const token = resolveAuthToken(options.homeDir)
-  const server = (values.server ?? cfg.server).replace(/\/$/, "")
+  const server = resolveServerUrl(cfg, values.server)
   const fetchFn = options.fetchFn ?? fetch
 
   if (!token) {
@@ -261,7 +267,7 @@ export async function runOrgs(argv: string[], options: ManageCliOptions = {}): P
 
   const cfg = loadConfig(options.homeDir)
   const token = resolveAuthToken(options.homeDir)
-  const server = (values.server ?? cfg.server).replace(/\/$/, "")
+  const server = resolveServerUrl(cfg, values.server)
   const fetchFn = options.fetchFn ?? fetch
 
   if (!token) {
@@ -387,10 +393,12 @@ export function runConfig(argv: string[], options: { readonly homeDir?: string }
 
   const sub = positionals[0] ?? "show"
   const cfg = loadConfig(options.homeDir)
+  const envServer = resolveEnvServer()
+  const effectiveServer = resolveServerUrl(cfg)
 
   const publicView = {
     configPath: `${configDir(options.homeDir)}/config.json`,
-    server: cfg.server,
+    server: effectiveServer,
     defaultMode: cfg.defaultMode,
     hideCost: cfg.hideCost,
     leaderboardOptIn: cfg.leaderboardOptIn,
@@ -406,8 +414,9 @@ export function runConfig(argv: string[], options: { readonly homeDir?: string }
       process.stdout.write(`${JSON.stringify(publicView, null, 2)}\n`)
       return 0
     }
+    const serverNote = envServer && envServer !== cfg.server ? ` (from env; config.json: ${cfg.server})` : ""
     console.log(`skills config (${publicView.configPath})`)
-    console.log(`  server:           ${publicView.server}`)
+    console.log(`  server:           ${publicView.server}${serverNote}`)
     console.log(`  defaultMode:      ${publicView.defaultMode}`)
     console.log(`  hideCost:         ${publicView.hideCost}`)
     console.log(`  leaderboardOptIn: ${publicView.leaderboardOptIn}`)

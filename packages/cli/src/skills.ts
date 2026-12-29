@@ -12,12 +12,12 @@ import {
   type SimilarCatalogItem,
   type SkillSecurityScanResult,
 } from "@mi-share/shared"
-import { loadConfig, resolveAuthToken } from "./config"
+import { loadConfig, resolveAuthToken, resolveServerUrl } from "./config"
 
 export const SKILLS_HELP = `skills <subcommand> [options]
 
 Search, discover, inspect, check, publish, and install skills, custom agents, and rules across
-all harnesses and the Mi Skills community/org catalog.
+all harnesses and the Skills community/org catalog.
 
 Subcommands:
   search [query]            Search & filter community/org skills, agents & rules (alias: \`browse\`)
@@ -28,7 +28,7 @@ Subcommands:
   diff <aSlug> <bSlug>      Show a line-by-line diff between two local or remote items
   check <path>              Run the 4-layer security & secret scanner on a local file (+ sibling scripts)
   submit <owner/repo>       Submit a public GitHub repository to be crawled & indexed
-  install <slug|owner/repo> Install a skill, agent, or rule from Mi Skills catalog (or GitHub repo)
+  install <slug|owner/repo> Install a skill, agent, or rule from Skills catalog (or GitHub repo)
   publish <path>            Run 4-layer security scan and publish/index a local skill, agent, or rule
 
 Options:
@@ -58,7 +58,7 @@ Options:
       --submit              Immediately index the detected GitHub repo (for \`publish\`)
       --strict              Treat quarantined findings as exit code 1 (for \`check\`)
       --org <slug>          Scope \`search\`/\`browse\`/\`inspect\`/\`diff\`/\`install\` to a private org
-      --server <url>        Override Mi Skills API server URL
+      --server <url>        Override Skills API server URL
       --format <fmt>        text | json (default: text)
       --json                Shortcut for --format json
   -h, --help                Show this help`
@@ -518,7 +518,7 @@ async function runCatalogCommand(
   const sub = positionals[0] ?? "list"
   const cfg = loadConfig(opts.homeDir)
   const token = resolveAuthToken(opts.homeDir)
-  const server = (values.server ?? cfg.server).replace(/\/$/, "")
+  const server = resolveServerUrl(cfg, values.server)
   const orgSlug = values.org?.trim().toLowerCase() || null
   const catalogBase = orgSlug
     ? `${server}/api/v1/orgs/${encodeURIComponent(orgSlug)}/catalog`

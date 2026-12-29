@@ -30,13 +30,14 @@ import {
   loadDeviceKeyPair,
   loadOrCreateDeviceKeyPair,
   resolveAuthToken,
+  resolveServerUrl,
   saveConfig,
 } from "./config"
 
 export const SHARE_HELP = `skills share [options]
 
 Build, privacy-scan, invariant-check, Ed25519-sign, and upload your opt-in weekly stats rollups
-to Mi Skills. Zero prompts, zero source code, zero file paths, zero secrets/PII ever leave your machine.
+to Skills. Zero prompts, zero source code, zero file paths, zero secrets/PII ever leave your machine.
 
 By default, \`skills share\` backfills up to ${DEFAULT_BACKFILL_WEEKS} ISO weeks (filling any gaps idempotently, max ${MAX_BACKFILL_WEEKS}w).
 
@@ -55,7 +56,7 @@ Options:
       --no-leaderboard          Opt out of community leaderboards
       --org <slug>              Upload strictly to a private GitHub Organization workspace
       --dry-run                 Preview the exact payload(s) without sending
-      --server <url>            One-off Mi Skills API server URL override
+      --server <url>            One-off Skills API server URL override
       --format <fmt>            text | json (default: text)
       --json                    Shortcut for --format json
   -h, --help                    Show this help`
@@ -67,7 +68,7 @@ inventory, device signing key, and authentication state.
 
 Options:
       --verify                  Verify saved credentials and trust status against the server
-      --server <url>            Override Mi Skills API server URL (used with --verify)
+      --server <url>            Override Skills API server URL (used with --verify)
       --format <fmt>            text | json (default: text)
       --json                    Shortcut for --format json
   -h, --help                    Show this help`
@@ -236,7 +237,7 @@ export async function runShare(
   const homeDir = options.homeDir
   const cfg = loadConfig(homeDir)
   const token = resolveAuthToken(homeDir)
-  const server = (values.server ?? cfg.server).replace(/\/$/, "")
+  const server = resolveServerUrl(cfg, values.server)
   const mode = values.attributed ? "attributed" : values.anonymous ? "anonymous" : cfg.defaultMode
   const hideCost = values["hide-cost"] ? true : values["show-cost"] ? false : cfg.hideCost
   const leaderboardOptIn = values.leaderboard ? true : values["no-leaderboard"] ? false : cfg.leaderboardOptIn
@@ -638,7 +639,7 @@ export async function runStatus(
   const auth = loadAuth(options.homeDir)
   const token = resolveAuthToken(options.homeDir)
   const deviceKey = loadDeviceKeyPair(options.homeDir)
-  const server = (values.server ?? cfg.server).replace(/\/$/, "")
+  const server = resolveServerUrl(cfg, values.server)
   const clis = detectInstalledHarnesses()
   const since30d = parsePeriod("30d")
   const dataset = collectAllHarnesses({

@@ -19,7 +19,7 @@ import {
   type ImproveReport,
   type ImproveScope,
 } from "@mi-share/core"
-import { loadConfig } from "./config"
+import { loadConfig, resolveServerUrl } from "./config"
 import { fetchCommunityBenchmarks, type CliFetchOptions } from "./stats"
 
 const FORMATS = ["text", "md", "json"] as const
@@ -42,7 +42,7 @@ Options:
       --sources <list>         Comma-separated sources (${ALL_COLLECTOR_SOURCES.join(",")})
       --no-mi                  Ignore mi.db enrichment
       --compare                Augment proposals with community skill upgrade & model-fit benchmarks
-      --server <url>           Override Mi Skills server URL for --compare
+      --server <url>           Override Skills server URL for --compare
       --format <format>        text | md | json (default: text)
       --apply <id|all>         Apply one proposal by id, or all proposals
       --ai                     Run one-shot LLM synthesis via an installed harness CLI
@@ -111,7 +111,7 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
 
   if (values.compare) {
     const cfg = loadConfig(options.homeDir)
-    const server = values.server ?? cfg.server
+    const server = resolveServerUrl(cfg, values.server)
     const weeks = weeksFromSince(since, report.until)
     const fetched = await fetchCommunityBenchmarks(server, weeks, options.fetchFn ?? fetch)
     if (fetched.ok) {

@@ -1,6 +1,6 @@
 # `@getmi/skills`
 
-Harness-agnostic CLI for coding agent analytics, workflow improvement, and [Mi Skills](https://skills.getmi.dev).
+Harness-agnostic CLI for coding agent analytics, workflow improvement, and [Skills](https://skills.getmi.dev).
 
 Works across Claude Code, Codex CLI, OpenCode, Antigravity, Pi, Cursor, and GitHub Copilot.
 

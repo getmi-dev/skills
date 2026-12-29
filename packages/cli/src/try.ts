@@ -15,16 +15,23 @@ import {
   type CompareSnapshotResponse,
 } from "@mi-share/shared"
 import pkg from "../package.json"
-import { loadConfig, resolveAuthToken } from "./config"
+import {
+  configDir,
+  DEFAULT_SERVER_URL,
+  loadConfig,
+  resolveAuthToken,
+  resolveEnvServer,
+  resolveServerUrl,
+} from "./config"
 
 export const TRY_HELP = `skills try [options]
 
 Scan your local coding agent logs, strip all prompts/code/paths/secrets, upload a strictly
-sanitized aggregate snapshot, and open your personal comparison & insights page on Mi Skills.
+sanitized aggregate snapshot, and open your personal comparison & insights page on Skills.
 
 Options:
       --period <period>     Window to scan: 7d, 4w, 30d, 12w (default: 4w)
-      --server <url>        Override Mi Skills server URL
+      --server <url>        Override Skills server URL
       --no-open             Print the comparison URL without opening a browser
       --no-mi               Ignore mi.db enrichment (pure native harness logs)
       --no-diff-kept        Skip git diff-kept survival checks
@@ -330,7 +337,7 @@ export async function runTry(argv: string[], cwd = process.cwd(), options: RunTr
   }
 
   const cfg = loadConfig(options.homeDir)
-  const server = (values.server ?? cfg.server ?? "https://skills.getmi.dev").replace(/\/$/, "")
+  const server = resolveServerUrl(cfg, values.server)
   const token = resolveAuthToken(options.homeDir)
   const fetchImpl = options.fetchFn ?? fetch
 
@@ -349,7 +356,12 @@ export async function runTry(argv: string[], cwd = process.cwd(), options: RunTr
         : {}),
     })
   } catch (error) {
-    console.error(`Could not reach Mi Skills at ${server}: ${error instanceof Error ? error.message : String(error)}`)
+    console.error(`Could not reach Skills at ${server}: ${error instanceof Error ? error.message : String(error)}`)
+    if (!values.server && !resolveEnvServer() && cfg.server !== DEFAULT_SERVER_URL) {
+      console.error(
+        `Hint: server is set to ${cfg.server} in ${configDir(options.homeDir)}/config.json. Run \`skills config reset-server\` to reset it to ${DEFAULT_SERVER_URL}.`,
+      )
+    }
     return 1
   }
 
