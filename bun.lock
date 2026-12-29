@@ -35,10 +35,10 @@
     },
     "packages/npm": {
       "name": "@getmi/skills",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "bin": {
-        "skills": "./bin/skills.mjs",
-        "mi-skills": "./bin/skills.mjs",
+        "skills": "bin/skills.mjs",
+        "mi-skills": "bin/skills.mjs",
       },
     },
     "packages/shared": {

@@ -3,7 +3,7 @@
 // Downloads, SHA-256 verifies, and caches the matching prebuilt binary from GitHub Releases, then execs it.
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -49,7 +49,7 @@ export function sha256Buffer(buf) {
 function readPackageVersion() {
   const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../package.json")
   const raw = JSON.parse(readFileSync(pkgPath, "utf8"))
-  return String(raw.version || "0.1.0")
+  return String(raw.binaryVersion || raw.version || "0.1.0")
 }
 
 async function fetchLatestReleaseVersion(fetchFn = fetch) {
@@ -182,6 +182,15 @@ async function main() {
   process.exit(res.status ?? 0)
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+function isExecutedDirectly() {
+  if (!process.argv[1]) return false
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
+  } catch {
+    return import.meta.url === `file://${process.argv[1]}`
+  }
+}
+
+if (isExecutedDirectly()) {
   main()
 }
