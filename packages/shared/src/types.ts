@@ -710,6 +710,9 @@ export interface BenchmarkCompareRequest {
   readonly harnesses?: ReadonlyArray<string>
   readonly models?: ReadonlyArray<SanitizedModelSummary>
   readonly skills?: ReadonlyArray<SanitizedLocalSkillSummary>
+  readonly topBashPrefixes?: ReadonlyArray<string>
+  readonly mcpServers?: ReadonlyArray<string>
+  readonly failedCommands?: ReadonlyArray<string>
 }
 
 export interface BenchmarkMetricDelta {
@@ -1115,6 +1118,12 @@ export interface CompareSnapshotSummary {
     readonly agents: number
     readonly rules: number
     readonly mcpServers: number
+    readonly unusedSkills?: number
+    readonly unusedAgents?: number
+    readonly overlaps?: number
+    readonly parityGaps?: number
+    readonly ruleTokens?: number
+    readonly driftedCount?: number
   }
 }
 
@@ -1144,6 +1153,38 @@ export interface CompareSnapshotResponse {
   readonly summary: CompareSnapshotSummary
   readonly comparison: BenchmarkCompareResponse
   readonly insights: ReadonlyArray<CompareSnapshotInsight>
+}
+
+export interface DriftCheckInput {
+  readonly slug: string
+  readonly kind: CatalogItemKind
+  readonly githubRepo?: string | null
+  readonly normalizedContentHash?: string | null
+}
+
+export interface DriftRadarEntry {
+  readonly slug: string
+  readonly kind: CatalogItemKind
+  readonly githubRepo: string | null
+  readonly catalogItemId: string
+  readonly status: "up_to_date" | "upstream_updated" | "better_fork_available"
+  readonly upstreamHash: string | null
+  readonly upstreamSteeredRate: number
+  readonly upstreamInvocations: number
+  readonly betterFork?: {
+    readonly id: string
+    readonly slug: string
+    readonly githubRepo: string | null
+    readonly steeredRate: number
+    readonly diffKeptRate: number | null
+    readonly invocations: number
+    readonly uniqueUsers: number
+  }
+}
+
+export interface DriftRadarResponse {
+  readonly checked: number
+  readonly items: ReadonlyArray<DriftRadarEntry>
 }
 
 export type SyncQueueMessage =

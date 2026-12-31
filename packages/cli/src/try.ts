@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process"
 import { parseArgs } from "node:util"
 import {
+  auditLocalSetup,
   collectAllHarnesses,
   computeStats,
   discoverLocalSkills,
@@ -191,11 +192,30 @@ export function buildCompareSnapshotRequest(
       }
     })
 
+  const auditSummary = inventory
+    ? auditLocalSetup({
+        stats,
+        inventory,
+        now: stats.until,
+        scanBrokenSymlinks: false,
+        scanSecurity: false,
+      }).summary
+    : undefined
+
   const localInventory = {
     skills: inventory?.skills?.length ?? 0,
     agents: inventory?.agents?.length ?? 0,
     rules: inventory?.rules?.length ?? 0,
     mcpServers: inventory?.mcpServers?.length ?? stats.tools.mcpServers.length,
+    ...(auditSummary
+      ? {
+          unusedSkills: auditSummary.unusedSkills,
+          unusedAgents: auditSummary.unusedAgents,
+          overlaps: auditSummary.overlaps,
+          parityGaps: auditSummary.parityGaps,
+          ruleTokens: auditSummary.ruleTokens,
+        }
+      : {}),
   }
 
   const compareSkills = [...stats.skills.bySkill]
@@ -216,6 +236,28 @@ export function buildCompareSnapshotRequest(
         undoRate: sk.uses > 0 && sk.undone !== undefined ? round3(Math.min(1, sk.undone / sk.uses)) : null,
       }
     })
+
+  const topBashPrefixes: string[] = []
+  const seenBash = new Set<string>()
+  for (const b of stats.tools.topBash) {
+    const prefix = sanitizeCommandPrefix(b.prefix)
+    if (!prefix || prefix === "other" || prefix === "script" || seenBash.has(prefix)) continue
+    seenBash.add(prefix)
+    topBashPrefixes.push(prefix)
+    if (topBashPrefixes.length >= 15) break
+  }
+
+  const mcpServers: string[] = []
+  const seenMcp = new Set<string>()
+  for (const m of [...stats.tools.mcpServers, ...(inventory?.mcpServers ?? [])]) {
+    const name = slugify(m.server)
+    if (!name || seenMcp.has(name)) continue
+    seenMcp.add(name)
+    mcpServers.push(name)
+    if (mcpServers.length >= 15) break
+  }
+
+  const failedCommands = topFailedCommands.map((f) => f.key)
 
   return {
     weeks,
@@ -254,6 +296,9 @@ export function buildCompareSnapshotRequest(
         diffKeptRate: m.diffKeptRate,
       })),
       skills: compareSkills,
+      ...(topBashPrefixes.length > 0 ? { topBashPrefixes } : {}),
+      ...(mcpServers.length > 0 ? { mcpServers } : {}),
+      ...(failedCommands.length > 0 ? { failedCommands } : {}),
     },
   }
 }
