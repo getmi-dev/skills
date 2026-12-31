@@ -80,7 +80,11 @@ const DIRECT_SKILLS_SUBCOMMANDS = new Set([
   "publish",
 ])
 
-export async function runCli(argv: string[], cwd = process.cwd()): Promise<number> {
+export async function runCli(
+  argv: string[],
+  cwd = process.cwd(),
+  options: { readonly homeDir?: string } = {},
+): Promise<number> {
   const [cmd, ...rest] = argv
   if (shouldShowLogo(argv)) {
     printSkillsLogo(pkg.version)
@@ -102,17 +106,17 @@ export async function runCli(argv: string[], cwd = process.cwd()): Promise<numbe
     case "stats":
       return await runStats(rest, cwd)
     case "audit":
-      return await runAudit(rest, cwd)
+      return await runAudit(rest, cwd, options)
     case "recommend":
-      return await runRecommend(rest, cwd)
+      return await runRecommend(rest, cwd, options)
     case "prune":
-      return await runPrune(rest, cwd)
+      return await runPrune(rest, cwd, options)
     case "remove":
-      return await runRemove(rest, cwd, { commandName: "remove" })
+      return await runRemove(rest, cwd, { ...options, commandName: "remove" })
     case "uninstall":
-      return await runRemove(rest, cwd, { commandName: "uninstall" })
+      return await runRemove(rest, cwd, { ...options, commandName: "uninstall" })
     case "improve":
-      return await runImprove(rest, cwd)
+      return await runImprove(rest, cwd, options)
     case "skills":
       return await runSkills(rest, cwd)
     case "agents":

@@ -26,6 +26,7 @@ import {
 } from "./update"
 
 export const DEFAULT_NOTIFICATION_COOLDOWN_MS = 24 * 60 * 60 * 1000
+export const HYGIENE_NUDGE_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000
 
 export const NOTIFY_HELP = `mi-share notify <subcommand> [options]
 
@@ -49,7 +50,7 @@ Options:
       --json                     Output JSON (for \`status\` and \`check\`)
   -h, --help                     Show this help`
 
-export type NoticeKind = NotificationEventKey | "test"
+export type NoticeKind = NotificationEventKey | "hygiene" | "test"
 
 export interface NotificationItem {
   readonly event: NoticeKind
@@ -184,17 +185,24 @@ export function dispatchNotifications(
 
 // ── Cooldown & Notice Evaluation ─────────────────────────────────────────────
 
+export function isTimestampInCooldown(
+  timestamp: string | undefined,
+  nowMs: number,
+  cooldownMs: number,
+): boolean {
+  if (!timestamp) return false
+  const prevMs = Date.parse(timestamp)
+  if (!Number.isFinite(prevMs)) return false
+  return nowMs - prevMs < cooldownMs
+}
+
 export function isEventInCooldown(
   lastNotifiedAt: Readonly<Record<string, string>> | undefined,
   event: NotificationEventKey,
   nowMs: number,
   cooldownMs = DEFAULT_NOTIFICATION_COOLDOWN_MS,
 ): boolean {
-  const prev = lastNotifiedAt?.[event]
-  if (!prev) return false
-  const prevMs = Date.parse(prev)
-  if (!Number.isFinite(prevMs)) return false
-  return nowMs - prevMs < cooldownMs
+  return isTimestampInCooldown(lastNotifiedAt?.[event], nowMs, cooldownMs)
 }
 
 export function isStreakAtRisk(stats: Stats): boolean {

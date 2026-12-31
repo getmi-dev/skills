@@ -6,14 +6,19 @@ import os from "node:os"
 import path from "node:path"
 import { parseArgs } from "node:util"
 import {
+  auditLocalSetup,
   buildIsoWeekUploadPayload,
   buildUploadPayload,
   buildWeeklyBackfillPayloads,
+  checkRemoteDrift,
   collectAllHarnesses,
   discoverLocalSkills,
+  parsePeriod,
+  readStats,
   signRollupPayload,
   startOfIsoWeekUtc,
   type LocalSkillInventory,
+  type SetupAuditReport,
   type Stats,
 } from "@mi-share/core"
 import { scanIngestPayload, validateStatsInvariants, type BackfillBatchUploadPayload } from "@mi-share/shared"
@@ -29,7 +34,12 @@ import {
   type AutoSyncInterval,
   type AutoSyncMode,
 } from "./config"
-import { runNotifyCheckCycle } from "./notify"
+import {
+  dispatchNotifications,
+  HYGIENE_NUDGE_COOLDOWN_MS,
+  isTimestampInCooldown,
+  runNotifyCheckCycle,
+} from "./notify"
 import {
   checkCliUpdate,
   isAutoUpdateCheckDue,
@@ -63,6 +73,8 @@ Options:
       --anonymous        Sync anonymously (default)
       --attributed       Sync attributed to your /u/<handle> profile (requires \`mi-share login\`)
       --backend <name>   Force scheduler backend (systemd | launchd | cron)
+      --hygiene          Enable/run non-mutating setup hygiene nudges (opt-in, max once per 7d)
+      --no-hygiene       Disable setup hygiene nudges (for \`on\`)
       --server <url>     Override Skills server URL (for \`run\`)
       --dry-run          Preview unit files and scheduler commands without making changes
       --json             Output JSON (for \`status\` and \`run\`)
@@ -293,6 +305,33 @@ export function resolveMiShareExecPath(whichFn: UpdateWhichFn = defaultWhich): s
 
 // ── Quiet Background Cycle (`mi-share auto run`) ─────────────────────────────
 
+export function buildHygieneNudgeMessage(report: SetupAuditReport): string | null {
+  const s = report.summary
+  const unusedCount = s.unusedSkills + s.unusedAgents
+  const triggered =
+    unusedCount >= 3 || s.driftedCount >= 1 || s.bloatedRules >= 1 || s.parityGaps >= 2
+  if (!triggered) return null
+
+  const parts: string[] = []
+  if (s.unusedSkills > 0) {
+    parts.push(`${s.unusedSkills} unused skill${s.unusedSkills === 1 ? "" : "s"}`)
+  }
+  if (s.unusedAgents > 0) {
+    parts.push(`${s.unusedAgents} unused agent${s.unusedAgents === 1 ? "" : "s"}`)
+  }
+  if (s.driftedCount > 0) {
+    parts.push(`${s.driftedCount} drifted upstream`)
+  }
+  if (s.bloatedRules > 0) {
+    parts.push(`${s.bloatedRules} bloated rule${s.bloatedRules === 1 ? "" : "s"}`)
+  }
+  if (s.parityGaps > 0) {
+    parts.push(`${s.parityGaps} parity gap${s.parityGaps === 1 ? "" : "s"}`)
+  }
+
+  return `Setup check: ${parts.join(", ")} — run \`skills audit\` or \`skills improve --agent\``
+}
+
 export interface AutoRunCycleResult {
   readonly ranAt: string
   readonly sync: {
@@ -314,6 +353,12 @@ export interface AutoRunCycleResult {
     readonly dispatched: number
     readonly suppressed: number
   }
+  readonly hygiene: {
+    readonly attempted: boolean
+    readonly nudged: boolean
+    readonly suppressedByCooldown?: boolean
+    readonly message?: string
+  }
 }
 
 export async function runAutoCycle(options: {
@@ -321,6 +366,8 @@ export async function runAutoCycle(options: {
   readonly cwd?: string
   readonly server?: string
   readonly dryRun?: boolean
+  readonly hygiene?: boolean
+  readonly suppressTerminalOutput?: boolean
   readonly platform?: NodeJS.Platform
   readonly fetchFn?: UpdateFetchFn
   readonly execFn?: UpdateExecFn
@@ -579,7 +626,90 @@ export async function runAutoCycle(options: {
     }
   }
 
-  // 4. Persist autoSync lastRunAt / lastStatus / lastError (without clobbering update/notify saves)
+  // 3b. Opt-in non-mutating setup hygiene nudge (max once per 7 days)
+  let hygieneResult: AutoRunCycleResult["hygiene"] = {
+    attempted: false,
+    nudged: false,
+  }
+  const runHygiene = Boolean(options.hygiene || postUpdateCfg.autoSync?.hygieneNudges)
+  if (runHygiene) {
+    const latestCfg = loadConfig(homeDir)
+    if (isTimestampInCooldown(latestCfg.autoSync?.lastHygieneNudgeAt, nowMs, HYGIENE_NUDGE_COOLDOWN_MS)) {
+      hygieneResult = {
+        attempted: true,
+        nudged: false,
+        suppressedByCooldown: true,
+      }
+    } else {
+      try {
+        const hygieneInventory =
+          options.inventory ??
+          discoverLocalSkills({
+            directory: cwd,
+            ...(homeDir !== undefined ? { homeDir } : {}),
+          })
+        const hygieneStats =
+          options.stats ??
+          readStats({
+            since: parsePeriod("30d", nowMs),
+            now: nowMs,
+            ...(homeDir !== undefined ? { homeDir } : {}),
+            checkDiffKept: false,
+          })
+        const drift = await checkRemoteDrift(hygieneInventory, { server, fetchFn })
+        const audit = auditLocalSetup({
+          directory: cwd,
+          ...(homeDir !== undefined ? { homeDir } : {}),
+          period: "30d",
+          now: nowMs,
+          stats: hygieneStats,
+          inventory: hygieneInventory,
+          drift,
+          scanBrokenSymlinks: true,
+          scanSecurity: false,
+        })
+        const message = buildHygieneNudgeMessage(audit)
+        if (message) {
+          if (options.dryRun) {
+            hygieneResult = { attempted: true, nudged: false, message }
+          } else {
+            const rawChannels = latestCfg.notifications?.channels ?? ["terminal"]
+            const channels = options.suppressTerminalOutput
+              ? rawChannels.filter((ch) => ch !== "terminal" && ch !== "osc9")
+              : rawChannels
+            const dispatched = dispatchNotifications(
+              [{ event: "hygiene", title: "Setup Check", message }],
+              channels,
+              {
+                platform: options.platform,
+                execFn: options.execFn,
+                writeStdout: options.writeStdout,
+              },
+            )
+            if (dispatched.some((r) => r.ok)) {
+              const prevAuto = latestCfg.autoSync ?? defaultAutoSyncConfig()
+              saveConfig(
+                {
+                  ...latestCfg,
+                  autoSync: { ...prevAuto, lastHygieneNudgeAt: nowIso },
+                },
+                homeDir,
+              )
+              hygieneResult = { attempted: true, nudged: true, message }
+            } else {
+              hygieneResult = { attempted: true, nudged: false, message }
+            }
+          }
+        } else {
+          hygieneResult = { attempted: true, nudged: false }
+        }
+      } catch {
+        hygieneResult = { attempted: true, nudged: false }
+      }
+    }
+  }
+
+  // 4. Persist autoSync lastRunAt / lastStatus / lastError (without clobbering update/notify/hygiene saves)
   if (!options.dryRun && initialCfg.autoSync) {
     const latestCfg = loadConfig(homeDir)
     const prevAuto = latestCfg.autoSync ?? initialCfg.autoSync
@@ -588,6 +718,8 @@ export async function runAutoCycle(options: {
       interval: prevAuto.interval,
       mode: prevAuto.mode,
       ...(prevAuto.backend ? { backend: prevAuto.backend } : {}),
+      ...(prevAuto.hygieneNudges !== undefined ? { hygieneNudges: prevAuto.hygieneNudges } : {}),
+      ...(prevAuto.lastHygieneNudgeAt ? { lastHygieneNudgeAt: prevAuto.lastHygieneNudgeAt } : {}),
       lastRunAt: nowIso,
       lastStatus: (syncResult.ok ? "ok" : "error") as "ok" | "error",
       ...(syncResult.error ? { lastError: syncResult.error } : {}),
@@ -600,6 +732,7 @@ export async function runAutoCycle(options: {
     sync: syncResult,
     update: updateResult,
     notifications: notifyResult,
+    hygiene: hygieneResult,
   }
 }
 
@@ -620,6 +753,8 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
     anonymous: boolean
     attributed: boolean
     backend?: string
+    hygiene: boolean
+    "no-hygiene": boolean
     server?: string
     "dry-run": boolean
     json: boolean
@@ -637,6 +772,8 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
         anonymous: { type: "boolean", default: false },
         attributed: { type: "boolean", default: false },
         backend: { type: "string" },
+        hygiene: { type: "boolean", default: false },
+        "no-hygiene": { type: "boolean", default: false },
         server: { type: "string" },
         "dry-run": { type: "boolean", default: false },
         json: { type: "boolean", default: false },
@@ -666,6 +803,10 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
     stderr("mi-share auto: choose either --anonymous or --attributed, not both.\n")
     return 2
   }
+  if (values.hygiene && values["no-hygiene"]) {
+    stderr("mi-share auto: choose either --hygiene or --no-hygiene, not both.\n")
+    return 2
+  }
 
   let requestedBackend: AutoSyncBackend | undefined
   if (values.backend !== undefined) {
@@ -682,6 +823,11 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
     const prev = cfg.autoSync ?? defaultAutoSyncConfig()
     const interval: AutoSyncInterval = values.weekly ? "weekly" : values.daily ? "daily" : prev.interval
     const mode: AutoSyncMode = values.attributed ? "attributed" : values.anonymous ? "anonymous" : prev.mode
+    const hygieneOpt = values.hygiene
+      ? { hygieneNudges: true }
+      : values["no-hygiene"]
+        ? { hygieneNudges: false }
+        : {}
     const backend: AutoSyncBackend = requestedBackend ?? resolveDefaultBackend(platform)
     const execPath = options.execPath ?? resolveMiShareExecPath(which)
 
@@ -711,7 +857,7 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
         saveConfig(
           {
             ...cfg,
-            autoSync: { ...prev, enabled: true, interval, mode, backend: "cron" },
+            autoSync: { ...prev, ...hygieneOpt, enabled: true, interval, mode, backend: "cron" },
           },
           homeDir,
         )
@@ -732,7 +878,7 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
         saveConfig(
           {
             ...cfg,
-            autoSync: { ...prev, enabled: true, interval, mode, backend: "cron" },
+            autoSync: { ...prev, ...hygieneOpt, enabled: true, interval, mode, backend: "cron" },
           },
           homeDir,
         )
@@ -745,7 +891,7 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
       saveConfig(
         {
           ...cfg,
-          autoSync: { ...prev, enabled: true, interval, mode, backend: "systemd" },
+          autoSync: { ...prev, ...hygieneOpt, enabled: true, interval, mode, backend: "systemd" },
         },
         homeDir,
       )
@@ -776,7 +922,7 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
       saveConfig(
         {
           ...cfg,
-          autoSync: { ...prev, enabled: true, interval, mode, backend: "launchd" },
+          autoSync: { ...prev, ...hygieneOpt, enabled: true, interval, mode, backend: "launchd" },
         },
         homeDir,
       )
@@ -813,7 +959,7 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
     saveConfig(
       {
         ...cfg,
-        autoSync: { ...prev, enabled: true, interval, mode, backend: "cron" },
+        autoSync: { ...prev, ...hygieneOpt, enabled: true, interval, mode, backend: "cron" },
       },
       homeDir,
     )
@@ -900,6 +1046,8 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
       lastRunAt: autoCfg.lastRunAt ?? null,
       lastStatus: autoCfg.lastStatus ?? null,
       lastError: autoCfg.lastError ?? null,
+      hygieneNudges: Boolean(autoCfg.hygieneNudges),
+      lastHygieneNudgeAt: autoCfg.lastHygieneNudgeAt ?? null,
       autoUpdateEnabled: Boolean(cfg.autoUpdate?.enabled),
       notificationsEnabled: Boolean(cfg.notifications?.enabled),
     }
@@ -917,6 +1065,7 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
     if (autoCfg.lastStatus) {
       stdout(`  Last status:   ${autoCfg.lastStatus}${autoCfg.lastError ? ` (${autoCfg.lastError})` : ""}\n`)
     }
+    stdout(`  Hygiene nudge: ${autoCfg.hygieneNudges ? "enabled (max once per 7d)" : "disabled (opt-in)"}\n`)
     stdout(`  Auto-update:   ${cfg.autoUpdate?.enabled ? `enabled (every ${cfg.autoUpdate.checkIntervalHours}h)` : "disabled"}\n`)
     stdout(`  Notifications: ${cfg.notifications?.enabled ? `enabled (${cfg.notifications.channels.join(", ")})` : "disabled"}\n`)
     return 0
@@ -929,6 +1078,8 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
       cwd: options.cwd,
       server: values.server,
       dryRun: values["dry-run"],
+      hygiene: values.hygiene,
+      suppressTerminalOutput: values.json,
       platform,
       fetchFn: options.fetchFn,
       execFn: options.execFn,

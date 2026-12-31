@@ -20,6 +20,8 @@ export interface AutoSyncConfig {
   readonly interval: AutoSyncInterval
   readonly mode: AutoSyncMode
   readonly backend?: AutoSyncBackend
+  readonly hygieneNudges?: boolean
+  readonly lastHygieneNudgeAt?: string
   readonly lastRunAt?: string
   readonly lastStatus?: "ok" | "error"
   readonly lastError?: string
@@ -124,6 +126,9 @@ function sanitizeAutoSync(raw: unknown): AutoSyncConfig | undefined {
   const mode: AutoSyncMode = obj.mode === "attributed" ? "attributed" : "anonymous"
   const backend: AutoSyncBackend | undefined =
     obj.backend === "systemd" || obj.backend === "launchd" || obj.backend === "cron" ? obj.backend : undefined
+  const hygieneNudges = typeof obj.hygieneNudges === "boolean" ? obj.hygieneNudges : undefined
+  const lastHygieneNudgeAt =
+    typeof obj.lastHygieneNudgeAt === "string" && obj.lastHygieneNudgeAt ? obj.lastHygieneNudgeAt : undefined
   const lastRunAt = typeof obj.lastRunAt === "string" && obj.lastRunAt ? obj.lastRunAt : undefined
   const lastStatus: "ok" | "error" | undefined =
     obj.lastStatus === "ok" || obj.lastStatus === "error" ? obj.lastStatus : undefined
@@ -134,6 +139,8 @@ function sanitizeAutoSync(raw: unknown): AutoSyncConfig | undefined {
     interval,
     mode,
     ...(backend ? { backend } : {}),
+    ...(hygieneNudges !== undefined ? { hygieneNudges } : {}),
+    ...(lastHygieneNudgeAt ? { lastHygieneNudgeAt } : {}),
     ...(lastRunAt ? { lastRunAt } : {}),
     ...(lastStatus ? { lastStatus } : {}),
     ...(lastError ? { lastError } : {}),
