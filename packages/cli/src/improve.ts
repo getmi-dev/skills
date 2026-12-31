@@ -4,22 +4,28 @@ import {
   ALL_COLLECTOR_SOURCES,
   analyzeImprove,
   applyImproveProposal,
+  auditLocalSetup,
   buildBenchmarkImproveProposals,
   buildInvestigationPrompt,
+  checkRemoteDrift,
   collectAllHarnesses,
   compareStatsToBenchmarks,
   computeStats,
   discoverLocalSkills,
+  fetchPeerRecommendations,
   formatBenchmarkComparison,
   formatImproveReport,
   launchInteractiveAgent,
   parsePeriod,
+  weeksFromPeriod,
   type BenchmarkComparison,
   type BenchmarkFormat,
   type ImproveFormat,
   type ImproveReport,
   type ImproveScope,
+  type SetupAuditReport,
 } from "@mi-share/core"
+import type { PeerRecommendation } from "@mi-share/shared"
 import { loadConfig, resolveServerUrl } from "./config"
 import {
   createCollectProgressUpdater,
@@ -58,12 +64,6 @@ Options:
       --harness <harness[/m]>  Harness (or harness/model) for --ai or --agent
   -h, --help                   Show this help`
 
-function weeksFromSince(since: number | undefined, until: number): number {
-  if (since === undefined) return 4
-  const days = Math.max(1, (until - since) / 86_400_000)
-  return Math.max(1, Math.min(52, Math.round(days / 7) || 1))
-}
-
 export async function runImprove(argv: string[], cwd = process.cwd(), options: CliFetchOptions = {}): Promise<number> {
   let values: ReturnType<typeof parseImprove>["values"]
   let positionals: string[]
@@ -82,9 +82,10 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
     return 0
   }
 
+  const nowMs = options.nowMs ?? Date.now()
   let since: number | undefined
   try {
-    since = parsePeriod(values.period)
+    since = parsePeriod(values.period, nowMs)
   } catch (error) {
     console.error(`mi-share improve: ${error instanceof Error ? error.message : String(error)}`)
     return 2
@@ -112,17 +113,62 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
   })
   collectStep.succeed(summarizeCollectorDataset(dataset), "Scanned harnesses")
 
+  const inventory = discoverLocalSkills({
+    directory: baseDir,
+    ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+  })
+  const stats = computeStats(dataset, {
+    ...(since !== undefined ? { since } : {}),
+    ...(directory ? { directory } : {}),
+    ...(sources?.length ? { sources } : {}),
+    ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+    now: nowMs,
+    checkDiffKept: true,
+  })
+  const needsDossier = values.agent || values.ai
+  let recommendations: ReadonlyArray<PeerRecommendation> = []
+  let drift = null
+  if (values.compare && needsDossier) {
+    const cfg = loadConfig(options.homeDir)
+    const server = resolveServerUrl(cfg, values.server)
+    const weeks = weeksFromPeriod(since, nowMs, { maxWeeks: 12 })
+    const fetchFn = options.fetchFn ?? fetch
+    const [recRes, driftRes] = await Promise.all([
+      fetchPeerRecommendations(stats, inventory, { server, weeks, limit: 6, fetchFn }),
+      checkRemoteDrift(inventory, { server, fetchFn }),
+    ])
+    if (recRes.ok) recommendations = recRes.data.items
+    drift = driftRes
+  }
+
+  const audit: SetupAuditReport = auditLocalSetup({
+    directory: baseDir,
+    ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+    period: values.period,
+    now: nowMs,
+    stats,
+    inventory,
+    drift,
+    scanBrokenSymlinks: needsDossier,
+    scanSecurity: needsDossier,
+  })
+
   let analyzeStep: ProgressStep | null = null
   let prStep: ProgressStep | null = null
   let aiStep: ProgressStep | null = null
 
   let report: ImproveReport = await analyzeImprove(dataset, {
     ...(since !== undefined ? { since } : {}),
+    until: nowMs,
     ...(directory ? { directory } : {}),
     baseDir,
     scope,
     ...(sources?.length ? { sources } : {}),
     ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+    stats,
+    inventory,
+    audit,
+    ...(recommendations.length > 0 ? { recommendations } : {}),
     includePr: values.pr,
     includeApplied: Boolean(values.apply),
     ai: values.ai,
@@ -166,22 +212,16 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
   if (values.compare) {
     const cfg = loadConfig(options.homeDir)
     const server = resolveServerUrl(cfg, values.server)
-    const weeks = weeksFromSince(since, report.until)
+    const weeks = weeksFromPeriod(since, report.until)
     const benchStep = progress.start("Fetching community benchmarks", shortServerLabel(server))
     const fetched = await fetchCommunityBenchmarks(server, weeks, options.fetchFn ?? fetch)
     if (fetched.ok) {
-      const stats = computeStats(dataset, {
-        ...(since !== undefined ? { since } : {}),
-        ...(directory ? { directory } : {}),
-        ...(sources?.length ? { sources } : {}),
-        ...(options.homeDir ? { homeDir: options.homeDir } : {}),
-      })
-      const inventory = discoverLocalSkills({
-        directory: baseDir,
-        ...(options.homeDir ? { homeDir: options.homeDir } : {}),
-      })
       comparison = compareStatsToBenchmarks(stats, fetched.data, inventory)
-      const communityProposals = buildBenchmarkImproveProposals(comparison, scope)
+      const communityProposals = buildBenchmarkImproveProposals(comparison, scope, {
+        inventory,
+        baseDir,
+        ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+      })
       if (communityProposals.length > 0) {
         const existingIds = new Set(report.proposals.map((p) => p.id))
         const added = communityProposals.filter((p) => !existingIds.has(p.id))
@@ -199,7 +239,12 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
   progress.finish()
 
   if (values.agent) {
-    const prompt = buildInvestigationPrompt(report, { scope, directory: baseDir })
+    const prompt = buildInvestigationPrompt(report, {
+      scope,
+      directory: baseDir,
+      audit,
+      ...(recommendations.length > 0 ? { recommendations } : {}),
+    })
     try {
       const res = launchInteractiveAgent({
         prompt,
@@ -225,18 +270,50 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
       )
       return 2
     }
-    const applied = selected.map((p) => ({
+
+    const applicable = selected.filter((p) => p.autoApply !== false)
+    const advisory = selected.filter((p) => p.autoApply === false)
+
+    const applied = applicable.map((p) => ({
       id: p.id,
       kind: p.kind,
       ...applyImproveProposal(p, baseDir, { ...(options.homeDir ? { homeDir: options.homeDir } : {}) }),
     }))
+    const skippedAdvisory = advisory.map((p) => ({
+      id: p.id,
+      kind: p.kind,
+      title: p.title,
+      action: p.actionHint ?? "skills improve --agent",
+    }))
+
     if (values.format === "json") {
-      process.stdout.write(`${JSON.stringify({ applied }, null, 2)}\n`)
-    } else if (applied.length === 0) {
+      process.stdout.write(
+        `${JSON.stringify({ applied, ...(skippedAdvisory.length > 0 ? { skippedAdvisory } : {}) }, null, 2)}\n`,
+      )
+      return 0
+    }
+
+    if (values.apply !== "all" && skippedAdvisory.length > 0) {
+      const adv = skippedAdvisory[0]!
+      process.stdout.write(
+        `Advisory proposal "${adv.id}" is not auto-applied to live prompt/skill files.\nRun: ${adv.action}\n`,
+      )
+      return 0
+    }
+
+    if (applied.length === 0 && skippedAdvisory.length === 0) {
       process.stdout.write("No proposals to apply.\n")
     } else {
       for (const item of applied) {
         process.stdout.write(`${item.action.padEnd(9)} ${item.id} -> ${item.path}\n`)
+      }
+      if (skippedAdvisory.length > 0) {
+        process.stdout.write(
+          `\nSkipped ${skippedAdvisory.length} advisory proposal${skippedAdvisory.length === 1 ? "" : "s"} (not written into live prompt/skill files):\n`,
+        )
+        for (const adv of skippedAdvisory) {
+          process.stdout.write(`  • ${adv.id} — run: ${adv.action}\n`)
+        }
       }
     }
     return 0

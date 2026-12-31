@@ -9,6 +9,7 @@ import { printSkillsLogo, shouldShowLogo } from "./logo"
 import { runClaim, runConfig, runOrgs } from "./manage"
 import { runMcp } from "./mcp"
 import { runNotify } from "./notify"
+import { runRecommend } from "./recommend"
 import { runShare, runStatus } from "./share"
 import { runAgents, runRules, runSkills } from "./skills"
 import { runStats } from "./stats"
@@ -29,6 +30,7 @@ Discovery & Management:
   inspect <slug>    Inspect a local or remote skill, agent, or rule (with 4-layer security & telemetry)
   list              List discovered local skills, agents, rules, and MCP servers
   audit             Audit unused skills/agents, rule bloat, cross-harness parity, security & drift
+  recommend         Get privacy-sanitized peer skill, agent & rule recommendations for your stack
   prune             Safely archive or delete unused local skills, agents & broken symlinks (dry-run default)
   remove <slug>     Safely archive or delete a local skill, agent, or rule (alias: \`uninstall\`)
   overlaps          Find overlapping or similar local skills, agents & rules
@@ -101,6 +103,8 @@ export async function runCli(argv: string[], cwd = process.cwd()): Promise<numbe
       return await runStats(rest, cwd)
     case "audit":
       return await runAudit(rest, cwd)
+    case "recommend":
+      return await runRecommend(rest, cwd)
     case "prune":
       return await runPrune(rest, cwd)
     case "remove":
@@ -153,6 +157,7 @@ export async function runCli(argv: string[], cwd = process.cwd()): Promise<numbe
 
 export { runStats } from "./stats"
 export { runAudit, runPrune, runRemove } from "./audit"
+export { runRecommend } from "./recommend"
 export { runTry } from "./try"
 export { runImprove } from "./improve"
 export { runSkills, runAgents, runRules } from "./skills"
