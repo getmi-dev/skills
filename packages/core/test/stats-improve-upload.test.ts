@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { scanIngestPayload } from "@mi-share/shared"
+import { scanIngestPayload, type CommunityBenchmarksResponse, type PeerRecommendation } from "@mi-share/shared"
 import {
   analyzeImprove,
   applyImproveProposal,
+  auditLocalSetup,
+  buildBenchmarkImproveProposals,
+  buildInvestigationPrompt,
   buildUploadPayload,
+  compareStatsToBenchmarks,
   computeStats,
   deriveContributorHash,
   discoverLocalSkills,
@@ -324,6 +328,166 @@ describe("stats, improve, skills, and sanitized upload preview", () => {
       inputTokens: 1_000_000,
       cacheReadTokens: 95_000,
       cacheInputTokens: 100_000,
+    })
+  })
+
+  test("analyzeImprove mines setup hygiene proposals and buildInvestigationPrompt includes audit + peer recommendations", async () => {
+    const home = makeTempDir()
+    const repo = makeTempDir()
+    const now = Date.now()
+
+    // Token-bloated project AGENTS.md (< 300 lines but >= 2500 tokens), dormant skill, and claude-only parity gap
+    writeFileSync(
+      path.join(repo, "AGENTS.md"),
+      Array.from({ length: 80 }, (_, i) => `- Rule ${i + 1}: ${"verbose guidance ".repeat(8)}`).join("\n"),
+    )
+    const oldSkillDir = path.join(home, ".agents", "skills", "dormant-skill")
+    mkdirSync(oldSkillDir, { recursive: true })
+    const oldSkillFile = path.join(oldSkillDir, "SKILL.md")
+    writeFileSync(oldSkillFile, "---\nname: dormant-skill\ndescription: Old dormant skill\n---\nInstructions.\n")
+    const oldDate = new Date(now - 45 * 86_400_000)
+    utimesSync(oldSkillFile, oldDate, oldDate)
+
+    const claudeOnlyDir = path.join(home, ".claude", "skills", "claude-only-tool")
+    mkdirSync(claudeOnlyDir, { recursive: true })
+    writeFileSync(
+      path.join(claudeOnlyDir, "SKILL.md"),
+      "---\nname: claude-only-tool\ndescription: Claude only helper\n---\nHelper.\n",
+    )
+
+    const makeTurn = (harness: string, id: string) => ({
+      id,
+      sessionId: `s-${harness}`,
+      promptText: "Check status",
+      startedAt: now - 5_000,
+      endedAt: now - 4_000,
+      harness,
+      model: "default",
+      agent: "build",
+      outcome: "succeeded" as const,
+      tools: [],
+      editedFiles: [],
+      tokens: { ...emptyTokens(), input: 500, output: 100, uncachedInput: 500 },
+      costUsd: 0,
+      costEstimated: false,
+      cacheEstimated: false,
+    })
+
+    const dataset: CollectorDataset = {
+      sessions: [
+        { id: "s-claude", source: "claude", nativeId: "1", directory: repo, harness: "claude", model: "default", createdAt: now - 5_000, updatedAt: now - 4_000, turns: [makeTurn("claude", "t1")] },
+        { id: "s-codex", source: "codex", nativeId: "2", directory: repo, harness: "codex", model: "default", createdAt: now - 5_000, updatedAt: now - 4_000, turns: [makeTurn("codex", "t2")] },
+      ],
+      lostTurns: [],
+      undoEvents: [],
+      sources: [],
+      hasMiEnrichment: false,
+    }
+
+    const report = await analyzeImprove(dataset, { baseDir: repo, homeDir: home, until: now, checkDiffKept: false })
+    const audit = auditLocalSetup({ directory: repo, homeDir: home, now, stats: computeStats(dataset, { checkDiffKept: false }) })
+    const peerRec: PeerRecommendation = {
+      item: {
+        id: "cat_1",
+        slug: "python-pytest",
+        name: "python-pytest",
+        kind: "skill",
+        description: "Pytest best practices",
+        githubRepo: "acme/skills",
+        githubUrl: null,
+        authorHandle: "alice",
+        invocations: 120,
+        uniqueUsers: 12,
+        steeredRate: 0.03,
+        diffKeptRate: 0.94,
+        stars: 20,
+        qualityScore: 90,
+        telemetryConfidence: "verified",
+      },
+      score: 0.9,
+      reasonKind: "peer_pattern",
+      reason: "Adopted by 12 peers.",
+      matchingPeers: 12,
+      matchedSignals: ["claude"],
+    }
+    const prompt = buildInvestigationPrompt(report, { scope: "project", directory: repo, audit, recommendations: [peerRec] })
+    const ids = report.proposals.map((p) => p.id)
+    const hygieneAllAdvisory = report.proposals
+      .filter((p) => p.id.startsWith("hygiene-"))
+      .every((p) => p.autoApply === false)
+
+    expect({
+      hasBloatedRule: ids.some((id) => id.startsWith("hygiene-bloated-rule-")),
+      hasParityGap: ids.includes("hygiene-harness-parity"),
+      hasDormantHint: ids.includes("hygiene-prune-dormant"),
+      hygieneAllAdvisory,
+      promptHasAudit: prompt.includes("## Local setup audit summary"),
+      promptHasRec: prompt.includes("python-pytest"),
+    }).toEqual({
+      hasBloatedRule: true,
+      hasParityGap: true,
+      hasDormantHint: true,
+      hygieneAllAdvisory: true,
+      promptHasAudit: true,
+      promptHasRec: true,
+    })
+  })
+
+  test("buildBenchmarkImproveProposals targets local skill file as advisory with skills diff hint", () => {
+    const home = makeTempDir()
+    const skillDir = path.join(home, ".agents", "skills", "my-pytest")
+    mkdirSync(skillDir, { recursive: true })
+    const skillFile = path.join(skillDir, "SKILL.md")
+    writeFileSync(
+      skillFile,
+      "---\nname: my-pytest\ndescription: Python pytest fixtures and pytest-mock guide\ntags: [python, pytest, fixtures]\n---\nOriginal local pytest rules.\n",
+    )
+
+    const inventory = discoverLocalSkills({ homeDir: home })
+    const stats = computeStats(makeSampleDataset(home), { checkDiffKept: false })
+    const benchmarks: CommunityBenchmarksResponse = {
+      weeks: 4,
+      generatedAt: new Date().toISOString(),
+      sample: { contributors: 10, rollups: 20, weeksIncluded: ["2026-W52"] },
+      percentiles: { cacheHitRate: null, diffKeptRate: null, steeredRate: null, undoRate: null, turnsPerWeek: null },
+      harnesses: [],
+      models: [],
+      lowFrictionSkills: [
+        {
+          id: "cat_pytest",
+          slug: "python-pytest",
+          name: "python-pytest",
+          kind: "skill",
+          description: "Python pytest fixtures and pytest-mock testing guide",
+          tags: ["python", "pytest", "fixtures"],
+          tokens: ["fixtures", "pytest", "pytest-mock", "python", "testing"],
+          githubRepo: "acme/agent-skills",
+          githubUrl: "https://github.com/acme/agent-skills",
+          authorHandle: "alice",
+          preferredHarness: "claude",
+          preferredModel: null,
+          invocations: 200,
+          uniqueUsers: 15,
+          steeredRate: 0.04,
+          undoRate: 0.01,
+          diffKeptRate: 0.94,
+        },
+      ],
+    }
+
+    const comparison = compareStatsToBenchmarks(stats, benchmarks, inventory)
+    const [proposal] = buildBenchmarkImproveProposals(comparison, "project", { inventory, baseDir: home, homeDir: home })
+
+    expect({
+      targetPath: proposal?.targetPath,
+      autoApply: proposal?.autoApply,
+      actionHint: proposal?.actionHint,
+      hasDiffCmd: proposal?.content.includes("skills diff my-pytest python-pytest"),
+    }).toEqual({
+      targetPath: ".agents/skills/my-pytest/SKILL.md",
+      autoApply: false,
+      actionHint: "skills diff my-pytest python-pytest",
+      hasDiffCmd: true,
     })
   })
 })

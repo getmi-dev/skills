@@ -96,7 +96,7 @@ export interface RunRemoveOptions {
   readonly commandName?: string
 }
 
-function loadAuditInputs(options: {
+export function loadLocalInputs(options: {
   readonly cwd: string
   readonly projectFlag: boolean
   readonly projectArg?: string
@@ -259,7 +259,7 @@ export async function runAudit(
   const graceDays = validateWindowArgs("audit", values.period, values.grace, values.project, positionals, nowMs)
   if (graceDays === null) return 2
 
-  const { stats, inventory, directory, progress } = loadAuditInputs({
+  const { stats, inventory, directory, progress } = loadLocalInputs({
     cwd,
     projectFlag: values.project,
     projectArg: positionals[0],
@@ -349,7 +349,7 @@ export async function runPrune(
   const graceDays = validateWindowArgs("prune", values.period, values.grace, values.project, positionals, nowMs)
   if (graceDays === null) return 2
 
-  const { stats, inventory, directory, progress } = loadAuditInputs({
+  const { stats, inventory, directory, progress } = loadLocalInputs({
     cwd,
     projectFlag: values.project,
     projectArg: positionals[0],

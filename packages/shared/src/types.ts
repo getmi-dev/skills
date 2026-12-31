@@ -758,6 +758,51 @@ export interface BenchmarkCompareResponse {
   readonly metrics: ReadonlyArray<BenchmarkMetricDelta>
   readonly modelFit: ReadonlyArray<ModelFitOpportunity>
   readonly skillUpgrades: ReadonlyArray<SkillUpgradeSuggestion>
+  readonly recommendations?: ReadonlyArray<PeerRecommendation>
+}
+
+export interface RecommendationsRequest {
+  readonly weeks?: number
+  readonly limit?: number
+  readonly harnesses?: ReadonlyArray<string>
+  readonly installedSlugs?: ReadonlyArray<string>
+  readonly topBashPrefixes?: ReadonlyArray<string>
+  readonly mcpServers?: ReadonlyArray<string>
+  readonly failedCommands?: ReadonlyArray<string>
+}
+
+export type RecommendationReasonKind = "peer_pattern" | "friction_match" | "harness_fit"
+
+export interface PeerRecommendation {
+  readonly item: Pick<
+    CatalogItem,
+    | "id"
+    | "slug"
+    | "name"
+    | "kind"
+    | "description"
+    | "githubRepo"
+    | "githubUrl"
+    | "authorHandle"
+    | "invocations"
+    | "uniqueUsers"
+    | "steeredRate"
+    | "diffKeptRate"
+    | "stars"
+    | "qualityScore"
+    | "telemetryConfidence"
+  >
+  readonly score: number
+  readonly reasonKind: RecommendationReasonKind
+  readonly reason: string
+  readonly matchingPeers: number
+  readonly matchedSignals: ReadonlyArray<string>
+}
+
+export interface RecommendationsResponse {
+  readonly weeks: number
+  readonly peerPoolSize: number
+  readonly items: ReadonlyArray<PeerRecommendation>
 }
 
 // ── Skill Author Analytics & Telemetry Wire Contract ─────────────────────────
