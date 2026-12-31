@@ -59,7 +59,7 @@ export interface DiscoverSkillsOptions {
   readonly homeDir?: string
 }
 
-const HARNESS_SKILL_DIRS: ReadonlyArray<{ readonly harness: string; readonly rel: string }> = [
+export const HARNESS_SKILL_DIRS: ReadonlyArray<{ readonly harness: string; readonly rel: string }> = [
   { harness: "claude", rel: ".claude/skills" },
   { harness: "codex", rel: ".codex/skills" },
   { harness: "opencode", rel: ".config/opencode/skills" },
@@ -70,15 +70,17 @@ const HARNESS_SKILL_DIRS: ReadonlyArray<{ readonly harness: string; readonly rel
   { harness: "copilot", rel: ".copilot/skills" },
 ]
 
-const PROJECT_SKILL_DIRS = [
+export const PROJECT_SKILL_DIRS = [
   ".agents/skills",
   ".agent/skills",
   ".claude/skills",
   ".codex/skills",
+  ".opencode/skills",
   ".cursor/skills",
+  ".github/skills",
 ]
 
-const HARNESS_AGENT_DIRS: ReadonlyArray<{ readonly harness: string; readonly rel: string }> = [
+export const HARNESS_AGENT_DIRS: ReadonlyArray<{ readonly harness: string; readonly rel: string }> = [
   { harness: "mi", rel: ".config/mi/agents" },
   { harness: "claude", rel: ".claude/agents" },
   { harness: "codex", rel: ".codex/agents" },
@@ -89,7 +91,7 @@ const HARNESS_AGENT_DIRS: ReadonlyArray<{ readonly harness: string; readonly rel
   { harness: "copilot", rel: ".copilot/agents" },
 ]
 
-const PROJECT_AGENT_DIRS: ReadonlyArray<{ readonly rel: string; readonly harness?: string }> = [
+export const PROJECT_AGENT_DIRS: ReadonlyArray<{ readonly rel: string; readonly harness?: string }> = [
   { rel: ".agents/agents" },
   { rel: ".agent/agents" },
   { rel: ".mi/agents", harness: "mi" },
@@ -111,7 +113,7 @@ const PROJECT_RULE_DIRS: ReadonlyArray<{ readonly rel: string; readonly harness?
   { rel: ".github/instructions", harness: "copilot" },
 ]
 
-const HARNESS_RULE_DIRS: ReadonlyArray<{ readonly harness: string; readonly rel: string }> = [
+export const HARNESS_RULE_DIRS: ReadonlyArray<{ readonly harness: string; readonly rel: string }> = [
   { harness: "mi", rel: ".config/mi/rules" },
   { harness: "claude", rel: ".claude/rules" },
   { harness: "codex", rel: ".codex/rules" },
@@ -250,7 +252,7 @@ function parseMarkdownFrontmatter(content: string): { name?: string; description
   }
 }
 
-function ancestorDirs(directory: string, relDirs: ReadonlyArray<string>): string[] {
+export function ancestorDirs(directory: string, relDirs: ReadonlyArray<string>): string[] {
   const out: string[] = []
   let current = path.resolve(directory)
   for (let depth = 0; depth < 24; depth++) {

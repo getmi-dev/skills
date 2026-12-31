@@ -142,13 +142,25 @@ function makeSampleStats(): Stats {
 }
 
 describe("skills try command", () => {
-  test("sanitizes failed commands and passes strict privacy scan", () => {
+  test("sanitizes failed commands, populates peer recommendation signals, and passes strict privacy scan", () => {
     const req = buildCompareSnapshotRequest(makeSampleStats(), undefined, 4)
-    expect(req.summary.turns).toBe(140)
-    expect(req.summary.harnesses[0]?.harness).toBe("claude")
-    expect(req.summary.topFailedCommands[0]?.key).toBe("bun test")
-    const scan = scanIngestPayload(req)
-    expect(scan.ok).toBe(true)
+    expect({
+      turns: req.summary.turns,
+      topHarness: req.summary.harnesses[0]?.harness,
+      failedCmd: req.summary.topFailedCommands[0]?.key,
+      compareBash: req.compareInput.topBashPrefixes,
+      compareMcp: req.compareInput.mcpServers,
+      compareFailed: req.compareInput.failedCommands,
+      scanOk: scanIngestPayload(req).ok,
+    }).toEqual({
+      turns: 140,
+      topHarness: "claude",
+      failedCmd: "bun test",
+      compareBash: ["bun test"],
+      compareMcp: ["github"],
+      compareFailed: ["bun test"],
+      scanOk: true,
+    })
   })
 
   test("posts snapshot to server and opens comparison URL", async () => {

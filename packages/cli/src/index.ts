@@ -1,4 +1,5 @@
 import pkg from "../package.json"
+import { runAudit, runPrune, runRemove } from "./audit"
 import { runLogin, runLogout, runWhoami } from "./auth"
 import { runAuto } from "./auto"
 import { runCard } from "./card"
@@ -27,6 +28,9 @@ Discovery & Management:
   browse [query]    Browse indexed community/org skills, agents & rules on Skills
   inspect <slug>    Inspect a local or remote skill, agent, or rule (with 4-layer security & telemetry)
   list              List discovered local skills, agents, rules, and MCP servers
+  audit             Audit unused skills/agents, rule bloat, cross-harness parity, security & drift
+  prune             Safely archive or delete unused local skills, agents & broken symlinks (dry-run default)
+  remove <slug>     Safely archive or delete a local skill, agent, or rule (alias: \`uninstall\`)
   overlaps          Find overlapping or similar local skills, agents & rules
   diff <a> <b>      Compare two local or remote skills, agents, or rules line-by-line
   check <path>      Run the 4-layer security & secret scanner on a local file (+ sibling scripts)
@@ -95,6 +99,14 @@ export async function runCli(argv: string[], cwd = process.cwd()): Promise<numbe
       return await runTry(rest, cwd)
     case "stats":
       return await runStats(rest, cwd)
+    case "audit":
+      return await runAudit(rest, cwd)
+    case "prune":
+      return await runPrune(rest, cwd)
+    case "remove":
+      return await runRemove(rest, cwd, { commandName: "remove" })
+    case "uninstall":
+      return await runRemove(rest, cwd, { commandName: "uninstall" })
     case "improve":
       return await runImprove(rest, cwd)
     case "skills":
@@ -140,6 +152,7 @@ export async function runCli(argv: string[], cwd = process.cwd()): Promise<numbe
 }
 
 export { runStats } from "./stats"
+export { runAudit, runPrune, runRemove } from "./audit"
 export { runTry } from "./try"
 export { runImprove } from "./improve"
 export { runSkills, runAgents, runRules } from "./skills"
