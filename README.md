@@ -48,6 +48,9 @@ skills recommend                       # Privacy-sanitized k-anonymous peer work
 skills improve                         # Mine local sessions for AGENTS.md, rule, permission & skill improvements
 skills list                            # Discover local skills, agents, rules, and MCP servers
 skills overlaps                        # Find overlapping local skills, agents, and rules
+skills inspect <slug>                  # Inspect a local or remote skill/agent/rule (security + telemetry)
+skills diff <a> <b>                    # Line-by-line Myers diff between two local or remote items
+skills check <path>                    # Run the 4-layer security & secret scanner on a local file
 skills browse                          # Browse indexed skills, agents, and rules on Skills
 skills agents install owner/repo --agent <slug>
 skills rules install owner/repo --rule <slug>
@@ -72,7 +75,7 @@ skills prune --apply --broken-links    # Archive unused items to ~/.agents/.arch
 skills remove <slug>                   # Archive a specific skill/agent/rule (or pass --delete / --dry-run)
 ```
 
-`skills prune` defaults to dry-run and archives under `~/.agents/.archive/` rather than deleting. Git-tracked project files are skipped unless `--force` is passed.
+`skills prune` defaults to dry-run and archives under `~/.agents/.archive/` rather than deleting. Harness built-in skills are excluded automatically, git-tracked project files are skipped unless `--force` is passed, and `--project` scopes audit and prune strictly to project-local files.
 
 ### Peer Workflow Recommendations
 
