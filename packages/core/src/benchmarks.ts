@@ -18,6 +18,7 @@ import {
   type SkillUpgradeSuggestion,
 } from "@mi-share/shared"
 import { portablePath, type ImproveProposal, type ImproveScope } from "./improve"
+import { formatInstallCommand } from "./recommend"
 import type { LocalSkillInventory, LocalSkillRecord } from "./skills"
 import type { Stats } from "./stats"
 
@@ -507,7 +508,7 @@ export function buildBenchmarkImproveProposals(
       ? portablePath(localRecord.filePath, options.baseDir, homeDir, agentsMdTarget)
       : agentsMdTarget
     const diffCmd = `skills diff ${upgrade.localSlug} ${cs.slug}`
-    const installHint = `skills add ${cs.githubRepo ?? cs.slug}`
+    const installHint = formatInstallCommand(cs)
     const sharedTopics = upgrade.sharedTokens.slice(0, 6).join(", ")
     const content = [
       `<!-- mi-improve:${id} -->`,

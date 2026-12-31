@@ -25,6 +25,7 @@ export interface LocalSkillRecord {
   readonly description: string
   readonly origin: LocalArtifactOrigin
   readonly harness?: string
+  readonly builtin?: boolean
   readonly filePath: string
   readonly realPath: string
   readonly contentHash: string
@@ -59,12 +60,12 @@ export interface DiscoverSkillsOptions {
   readonly homeDir?: string
 }
 
-export const HARNESS_SKILL_DIRS: ReadonlyArray<{ readonly harness: string; readonly rel: string }> = [
+export const HARNESS_SKILL_DIRS: ReadonlyArray<{ readonly harness: string; readonly rel: string; readonly builtin?: boolean }> = [
   { harness: "claude", rel: ".claude/skills" },
   { harness: "codex", rel: ".codex/skills" },
   { harness: "opencode", rel: ".config/opencode/skills" },
   { harness: "antigravity", rel: ".gemini/config/skills" },
-  { harness: "antigravity", rel: ".gemini/antigravity-cli/builtin/skills" },
+  { harness: "antigravity", rel: ".gemini/antigravity-cli/builtin/skills", builtin: true },
   { harness: "pi", rel: ".pi/agent/skills" },
   { harness: "cursor", rel: ".cursor/skills" },
   { harness: "copilot", rel: ".copilot/skills" },
@@ -279,6 +280,7 @@ function scanSkillDir(
   lockMap: ReadonlyMap<string, LockEntry>,
   seenRealPaths: Set<string>,
   harness?: string,
+  builtin?: boolean,
 ): LocalSkillRecord[] {
   if (!existsSync(dir)) return []
   let entries
@@ -331,6 +333,7 @@ function scanSkillDir(
       description: fm.description || "",
       origin,
       ...(harness ? { harness } : {}),
+      ...(builtin ? { builtin: true } : {}),
       filePath: skillFile,
       realPath,
       contentHash: hashContent(content),
@@ -465,9 +468,20 @@ function discoverConfiguredMcpServers(homeDir: string, directory?: string): Arra
     if (!existsSync(file)) continue
     try {
       const parsed = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>
-      const mcp = (parsed.mcpServers ?? parsed.mcp) as Record<string, unknown> | undefined
-      if (mcp && typeof mcp === "object" && !Array.isArray(mcp)) {
-        for (const name of Object.keys(mcp)) {
+      const rawMcp = (parsed.mcpServers ?? parsed.mcp) as Record<string, unknown> | undefined
+      if (rawMcp && typeof rawMcp === "object" && !Array.isArray(rawMcp)) {
+        // OpenCode stores servers under `mcp.servers` (or directly under `mcp.<name>`).
+        const nestedServers = rawMcp.servers
+        const looksLikeServerDef = (obj: Record<string, unknown>) =>
+          typeof obj.command === "string" || typeof obj.url === "string" || typeof obj.type === "string"
+        const mcpMap =
+          nestedServers &&
+          typeof nestedServers === "object" &&
+          !Array.isArray(nestedServers) &&
+          !looksLikeServerDef(nestedServers as Record<string, unknown>)
+            ? (nestedServers as Record<string, unknown>)
+            : rawMcp
+        for (const name of Object.keys(mcpMap)) {
           if (!found.has(name)) found.set(name, source)
         }
       }
@@ -493,8 +507,8 @@ export function discoverLocalSkills(options: DiscoverSkillsOptions = {}): LocalS
   for (const rel of [".agents/skills", ".agent/skills"]) {
     skills.push(...scanSkillDir(path.join(homeDir, rel), "shared", lockMap, seenSkills))
   }
-  for (const { harness, rel } of HARNESS_SKILL_DIRS) {
-    skills.push(...scanSkillDir(path.join(homeDir, rel), "harness", lockMap, seenSkills, harness))
+  for (const { harness, rel, builtin } of HARNESS_SKILL_DIRS) {
+    skills.push(...scanSkillDir(path.join(homeDir, rel), "harness", lockMap, seenSkills, harness, builtin))
   }
 
   // Custom agents (project ancestors > shared ~/.agents/agents > harness-specific)
@@ -601,8 +615,8 @@ export function discoverLocalSkills(options: DiscoverSkillsOptions = {}): LocalS
     if (!rulesBySlug.has(r.slug)) rulesBySlug.set(r.slug, r)
   }
 
-  // Detect overlapping/similar local skills, agents, and rules
-  const overlaps = computeLocalOverlaps(skills)
+  // Detect overlapping/similar local skills, agents, and rules (skip harness built-ins)
+  const overlaps = computeLocalOverlaps(skills.filter((s) => !s.builtin))
   const agentOverlaps = computeLocalOverlaps(agents)
   const ruleOverlaps = computeLocalOverlaps(rules)
 

@@ -51,6 +51,10 @@ export interface EvaluatedImpact {
 
 export type ImpactFormat = "text" | "md"
 
+export interface FormatImpactOptions {
+  readonly color?: boolean
+}
+
 const VALID_ACTIONS = new Set<string>(["improve_apply", "prune", "remove"])
 
 function roundRate(value: number): number {
@@ -205,34 +209,55 @@ const fmtPct = (rate: number) => `${(rate * 100).toFixed(1).replace(/\.0$/, "")}
 const fmtPp = (delta: number) => `${delta >= 0 ? "+" : ""}${(delta * 100).toFixed(1).replace(/\.0$/, "")}pp`
 
 const IMPACT_METRICS = [
-  ["steered", "steeredRate", "steeredDelta"],
-  ["diff-kept", "diffKeptRate", "diffKeptDelta"],
-  ["cache hit", "cacheHitRate", "cacheHitDelta"],
+  ["steered", "steeredRate", "steeredDelta", false],
+  ["diff-kept", "diffKeptRate", "diffKeptDelta", true],
+  ["cache hit", "cacheHitRate", "cacheHitDelta", true],
 ] as const
 
 export function formatJournalImpact(
   impacts: ReadonlyArray<EvaluatedImpact>,
   format: ImpactFormat = "text",
+  options: FormatImpactOptions = {},
 ): string {
   if (impacts.length === 0) return ""
   const md = format === "md"
+  const c = !md && Boolean(options.color)
+  const paint = (code: string, text: string) => (c ? `\x1b[${code}m${text}\x1b[0m` : text)
+  const bold = (t: string) => paint("1", t)
+  const dim = (t: string) => paint("2", t)
+  const cyan = (t: string) => paint("36", t)
+  const green = (t: string) => paint("32", t)
+  const yellow = (t: string) => paint("33", t)
+  const blue = (t: string) => paint("38;2;92;158;255", t)
+
   const lines: string[] = [
-    md ? "## Measured impact of recent setup changes" : "Measured impact of recent setup changes",
+    md ? "## Measured impact of recent setup changes" : bold("Measured impact of recent setup changes"),
   ]
 
   for (const item of impacts.slice(0, 10)) {
     const metrics: string[] = []
-    for (const [label, rateKey, deltaKey] of IMPACT_METRICS) {
+    for (const [label, rateKey, deltaKey, higherIsBetter] of IMPACT_METRICS) {
       const before = item.entry.baseline[rateKey]
       const after = item.current[rateKey]
       const delta = item[deltaKey]
       if (before !== undefined && after !== undefined && delta !== undefined) {
-        metrics.push(`${label} ${fmtPct(before)} -> ${fmtPct(after)} (${fmtPp(delta)})`)
+        const deltaStr = `(${fmtPp(delta)})`
+        const styledDelta =
+          delta === 0
+            ? dim(deltaStr)
+            : (higherIsBetter ? delta > 0 : delta < 0)
+              ? green(deltaStr)
+              : yellow(deltaStr)
+        metrics.push(`${label} ${fmtPct(before)} -> ${fmtPct(after)} ${styledDelta}`)
       }
     }
-    const target = md ? `\`${item.entry.target}\`` : item.entry.target
+    const target = md ? `\`${item.entry.target}\`` : bold(item.entry.target)
+    const dateStr = item.entry.timestamp.slice(0, 10)
+    const ageStr = `(${Math.round(item.ageDays)}d ago)`
     lines.push(
-      `${md ? "- " : "  • "}${item.entry.timestamp.slice(0, 10)} [${item.entry.action}] ${target} (${Math.round(item.ageDays)}d ago): ${metrics.join(", ")}`,
+      md
+        ? `- ${dateStr} [${item.entry.action}] ${target} ${ageStr}: ${metrics.join(", ")}`
+        : `  ${blue("•")} ${dim(dateStr)} ${cyan(`[${item.entry.action}]`)} ${target} ${dim(ageStr)}: ${metrics.join(", ")}`,
     )
   }
 

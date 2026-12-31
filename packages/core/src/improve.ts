@@ -11,6 +11,7 @@ import { auditLocalSetup, type SetupAuditReport } from "./audit"
 import { collectAllHarnesses } from "./collectors/index"
 import { runOneShotSynthesis } from "./harness-cli"
 import type { CollectOptions, CollectorDataset, NormalizedSession, NormalizedTurn } from "./model"
+import { formatInstallCommand } from "./recommend"
 import type { LocalSkillInventory } from "./skills"
 import { classifyTool, computeStats, type Stats, type StatsGitRunner } from "./stats"
 
@@ -1368,13 +1369,14 @@ function mineSetupHygieneProposals(
       ),
     ].join("\n")
 
+    const parityCount = audit.parityGaps.length
     proposals.push({
       id,
       kind: "agents_md",
       scope,
       confidence: "measured",
-      title: `Consolidate ${plural(audit.parityGaps.length, "harness-only item")} into \`~/.agents/\``,
-      summary: `${plural(audit.parityGaps.length, "skill, agent, or rule")} exist in only a subset of active harnesses (${audit.activeHarnesses.join(", ")}); move them to canonical \`~/.agents/\` paths.`,
+      title: `Consolidate ${plural(parityCount, "harness-only item")} into \`~/.agents/\``,
+      summary: `${parityCount} ${parityCount === 1 ? "skill, agent, or rule exists" : "skills, agents, or rules exist"} in only a subset of active harnesses (${audit.activeHarnesses.join(", ")}); move them to canonical \`~/.agents/\` paths.`,
       evidence: sample.map(
         (g) => `${g.slug} (${g.kind}) only in ${g.presentHarness}, missing in ${g.missingHarnesses.join(", ")} -> ${g.suggestedTarget}`,
       ),
@@ -1394,11 +1396,12 @@ function mineSetupHygieneProposals(
   if (unusedItems.length > 0) {
     const id = "hygiene-prune-dormant"
     const sample = unusedItems.slice(0, 5)
+    const unusedLabel = unusedItems.length === 1 ? "1 dormant skill/agent" : `${unusedItems.length} dormant skills/agents`
     const content = [
       `<!-- mi-improve:${id} -->`,
       "## Dormant skills & agents cleanup",
       "",
-      `- ${plural(unusedItems.length, "installed skill or agent")} (~${formatTokens(audit.summary.unusedTokens)} tokens) saw 0 uses in ${audit.period}.`,
+      `- ${unusedLabel} (~${formatTokens(audit.summary.unusedTokens)} tokens) saw 0 uses in ${audit.period}.`,
       "- Preview safe archival with `skills prune`, or archive to `~/.agents/.archive/` with `skills prune --apply`.",
     ].join("\n")
 
@@ -1407,8 +1410,8 @@ function mineSetupHygieneProposals(
       kind: "agents_md",
       scope,
       confidence: "measured",
-      title: `Archive ${plural(unusedItems.length, "dormant skill or agent")} (~${formatTokens(audit.summary.unusedTokens)} tokens)`,
-      summary: `${plural(unusedItems.length, "skill or custom agent")} had 0 uses in ${audit.period}; run \`skills prune\` to preview archival.`,
+      title: `Archive ${unusedLabel} (~${formatTokens(audit.summary.unusedTokens)} tokens)`,
+      summary: `${unusedItems.length} ${unusedItems.length === 1 ? "skill or custom agent" : "skills or custom agents"} had 0 uses in ${audit.period}; run \`skills prune\` to preview archival.`,
       evidence: [
         ...sample.map(
           (u) => `${u.record.slug} (${u.record.kind}, ${u.record.origin}) — 0 uses (~${formatTokens(u.estimatedTokens)} tokens)`,
@@ -1469,7 +1472,7 @@ function formatRecommendationsDossierLines(recommendations: ReadonlyArray<PeerRe
     `## Peer workflow recommendations (${recommendations.length})`,
     ...recommendations.slice(0, 5).map(
       (r) =>
-        `- \`${r.item.slug}\` [${r.item.kind}] (${r.reasonKind}): ${r.reason} — install: \`skills add ${r.item.githubRepo ?? r.item.slug}\``,
+        `- \`${r.item.slug}\` [${r.item.kind}] (${r.reasonKind}): ${r.reason} — install: \`${formatInstallCommand(r.item)}\``,
     ),
   ]
 }
@@ -1754,32 +1757,81 @@ function deepMergePermissions(base: Record<string, unknown>, incoming: Record<st
 
 // ── Formatting ───────────────────────────────────────────────────────────────
 
-export function formatImproveReport(report: ImproveReport, format: ImproveFormat = "text"): string {
+export interface FormatImproveOptions {
+  readonly color?: boolean
+}
+
+export function formatImproveReport(
+  report: ImproveReport,
+  format: ImproveFormat = "text",
+  options: FormatImproveOptions = {},
+): string {
   const md = format === "md"
+  const c = !md && Boolean(options.color)
+  const paint = (code: string, text: string) => (c ? `\x1b[${code}m${text}\x1b[0m` : text)
+  const bold = (t: string) => paint("1", t)
+  const dim = (t: string) => paint("2", t)
+  const cyan = (t: string) => paint("36", t)
+  const green = (t: string) => paint("32", t)
+  const yellow = (t: string) => paint("33", t)
+  const blue = (t: string) => paint("38;2;92;158;255", t)
+
+  const paintKind = (kind: ImproveProposalKind) => {
+    const tag = `[${kind}]`
+    if (!c) return tag
+    if (kind === "routing") return cyan(tag)
+    if (kind === "skill" || kind === "agent") return blue(tag)
+    if (kind === "permission") return yellow(tag)
+    return green(tag)
+  }
+
   const out: string[] = []
   const period = report.since === undefined ? "all time" : `last ${Math.round((report.until - report.since) / DAY)} days`
-  out.push(md ? `# mi-share improve: ${period}` : `mi-share improve: ${period}${report.directory ? ` in ${report.directory}` : ""}`)
   out.push(
-    `Analyzed ${plural(report.sessionsAnalyzed, "session")} (${plural(report.turnsAnalyzed, "turn")}), ${report.steeringTurnsAnalyzed} steering/undo signal(s)${report.prCommentsAnalyzed ? `, ${report.prCommentsAnalyzed} human PR comment(s)` : ""}. Mode: ${report.mode}${report.synthesizedBy ? ` (${report.synthesizedBy.harness}${report.synthesizedBy.model ? `/${report.synthesizedBy.model}` : ""})` : ""}.`,
+    md
+      ? `# skills improve: ${period}`
+      : `${bold("skills improve:")} ${period}${report.directory ? dim(` in ${report.directory}`) : ""}`,
+  )
+  out.push(
+    dim(
+      `Analyzed ${plural(report.sessionsAnalyzed, "session")} (${plural(report.turnsAnalyzed, "turn")}), ${report.steeringTurnsAnalyzed} steering/undo signal(s)${report.prCommentsAnalyzed ? `, ${report.prCommentsAnalyzed} human PR comment(s)` : ""}. Mode: ${report.mode}${report.synthesizedBy ? ` (${report.synthesizedBy.harness}${report.synthesizedBy.model ? `/${report.synthesizedBy.model}` : ""})` : ""}.`,
+    ),
   )
   if (report.synthesisNote) out.push(`Note: ${report.synthesisNote}`)
   if (report.prSourceNote) out.push(`PRs: ${report.prSourceNote}`)
-  if (report.skippedApplied) out.push(`Skipped ${plural(report.skippedApplied, "already-applied proposal")}.`)
+  if (report.skippedApplied) out.push(dim(`Skipped ${plural(report.skippedApplied, "already-applied proposal")}.`))
 
   if (report.proposals.length === 0) {
-    out.push("", "No threshold-crossing improvement proposals in this window.")
+    out.push("", dim("No threshold-crossing improvement proposals in this window."))
     return `${out.join("\n")}\n`
   }
 
+  let hasAutoApplicable = false
   for (const p of report.proposals) {
+    const advisory = p.autoApply === false
+    if (!advisory) hasAutoApplicable = true
     out.push("")
-    out.push(md ? `## [${p.kind}] ${p.title}` : `[${p.kind}] ${p.title}  (${p.id})`)
-    out.push(`  Target: ${p.targetPath} · Confidence: ${p.confidence}${p.impactEstimate ? ` · ${p.impactEstimate}` : ""}`)
+    if (md) {
+      out.push(`## [${p.kind}] ${p.title}${advisory ? " (advisory)" : ""}`)
+    } else {
+      const advTag = advisory ? ` ${yellow("[advisory]")}` : ""
+      out.push(`${paintKind(p.kind)} ${bold(p.title)}${advTag}  ${dim(`(${p.id})`)}`)
+    }
+    const impactPart = p.impactEstimate ? ` ${dim("·")} ${green(p.impactEstimate)}` : ""
+    out.push(`  ${dim(`Target: ${p.targetPath} · Confidence: ${p.confidence}`)}${impactPart}`)
     out.push(`  ${p.summary}`)
-    for (const e of p.evidence) out.push(`  - ${e}`)
+    for (const e of p.evidence) out.push(`  ${dim("-")} ${e}`)
+    if (advisory && p.actionHint) {
+      out.push(`  ${dim("Run:")} ${md ? `\`${p.actionHint}\`` : cyan(p.actionHint)}`)
+    }
   }
 
-  out.push("", "Apply one proposal: mi-share improve --apply <id>  (or --apply all)")
+  if (hasAutoApplicable) {
+    out.push(
+      "",
+      `${dim("Apply one proposal:")} ${cyan("skills improve --apply <id>")}  ${dim("(or --apply all)")}`,
+    )
+  }
   return `${out.join("\n")}\n`
 }
 

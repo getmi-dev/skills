@@ -110,4 +110,32 @@ describe("skills audit / prune / remove CLI", () => {
       betaRemoved: true,
     })
   })
+
+  test("skills prune --project --apply only prunes project artifacts and never touches global skills", async () => {
+    const home = makeTempDir()
+    const cwd = makeTempDir()
+    const globalFile = writeSkill(path.join(home, ".agents", "skills"), "global-keep", 120)
+    const projectFile = writeSkill(path.join(cwd, ".agents", "skills"), "project-stale", 120)
+
+    const applied = await captureStdout(() =>
+      runPrune(["--project", "--apply", "--json"], cwd, {
+        homeDir: home,
+        nowMs: TEST_NOW_MS,
+        statsOverride: makeTestStats(),
+      }),
+    )
+    const parsed = JSON.parse(applied.stdout) as { items: Array<{ slug: string }> }
+
+    expect({
+      code: applied.code,
+      prunedSlugs: parsed.items.map((i) => i.slug),
+      globalStillExists: existsSync(globalFile),
+      projectRemoved: !existsSync(projectFile),
+    }).toEqual({
+      code: 0,
+      prunedSlugs: ["project-stale"],
+      globalStillExists: true,
+      projectRemoved: true,
+    })
+  })
 })

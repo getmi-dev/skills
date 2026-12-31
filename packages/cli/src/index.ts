@@ -98,13 +98,13 @@ export async function runCli(
     return 0
   }
   if (DIRECT_SKILLS_SUBCOMMANDS.has(cmd)) {
-    return await runSkills([cmd, ...rest], cwd)
+    return await runSkills([cmd, ...rest], cwd, options)
   }
   switch (cmd) {
     case "try":
-      return await runTry(rest, cwd)
+      return await runTry(rest, cwd, options)
     case "stats":
-      return await runStats(rest, cwd)
+      return await runStats(rest, cwd, options)
     case "audit":
       return await runAudit(rest, cwd, options)
     case "recommend":
@@ -118,19 +118,19 @@ export async function runCli(
     case "improve":
       return await runImprove(rest, cwd, options)
     case "skills":
-      return await runSkills(rest, cwd)
+      return await runSkills(rest, cwd, options)
     case "agents":
-      return await runAgents(rest, cwd)
+      return await runAgents(rest, cwd, options)
     case "rules":
-      return await runRules(rest, cwd)
+      return await runRules(rest, cwd, options)
     case "share":
       return await runShare(rest, cwd)
     case "auto":
-      return await runAuto(rest, { cwd })
+      return await runAuto(rest, { cwd, ...options })
     case "update":
       return await runUpdate(rest)
     case "notify":
-      return await runNotify(rest, { cwd })
+      return await runNotify(rest, { cwd, ...options })
     case "card":
       return runCard(rest, cwd)
     case "claim":
@@ -144,7 +144,7 @@ export async function runCli(
     case "webhooks":
       return await runWebhooks(rest)
     case "mcp":
-      return await runMcp(rest, cwd)
+      return await runMcp(rest, cwd, options)
     case "login":
       return await runLogin(rest)
     case "logout":

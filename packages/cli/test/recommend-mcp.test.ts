@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { formatRecommendations, discoverLocalSkills } from "@mi-share/core"
 import { scanIngestPayload, type PeerRecommendation, type RecommendationsRequest } from "@mi-share/shared"
 import { captureStdout, makeTestStats, TEST_DAY_MS, TEST_NOW_MS } from "../../core/test/helpers"
 import { handleMcpMessage, runImprove, runRecommend } from "../src/index"
@@ -350,6 +351,37 @@ describe("skills recommend CLI, improve advisory apply, and MCP tools", () => {
       isError: true,
       ok: false,
       fileCreated: false,
+    })
+  })
+
+  test("unwraps opencode mcp.servers, formats targeted install commands, and supports improve --json", async () => {
+    const home = makeTempDir()
+    const cwd = makeTempDir()
+    const opencodeDir = path.join(home, ".config", "opencode")
+    mkdirSync(opencodeDir, { recursive: true })
+    writeFileSync(
+      path.join(opencodeDir, "opencode.json"),
+      JSON.stringify({ mcp: { servers: { browse: { type: "local", command: ["browse"] } } } }),
+      "utf8",
+    )
+
+    const inventory = discoverLocalSkills({ homeDir: home, directory: cwd })
+    const formattedRec = formatRecommendations({ weeks: 4, peerPoolSize: 12, items: [SAMPLE_RECOMMENDATION] }, "text")
+    const improveJson = await captureStdout(() =>
+      runImprove(["--json"], cwd, { homeDir: home, nowMs: TEST_NOW_MS }),
+    )
+    const parsedImprove = JSON.parse(improveJson.stdout) as { mode: string }
+
+    expect({
+      mcpNames: inventory.mcpServers.map((m) => m.server),
+      hasTargetedInstall: formattedRec.includes("skills add acme/agent-skills --skill python-pytest"),
+      improveCode: improveJson.code,
+      improveMode: parsedImprove.mode,
+    }).toEqual({
+      mcpNames: ["browse"],
+      hasTargetedInstall: true,
+      improveCode: 0,
+      improveMode: "deterministic",
     })
   })
 })

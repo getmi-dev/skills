@@ -159,6 +159,8 @@ export interface SetupAuditReport {
 export interface AuditSetupOptions {
   readonly directory?: string
   readonly homeDir?: string
+  /** Restrict audit to project-scoped artifacts only (used with `--project`). */
+  readonly projectOnly?: boolean
   /** Usage lookback window like "30d", "90d", "4w", or "all" (default: "30d"). */
   readonly period?: string
   /** Recently modified artifacts within this window are marked "recent" instead of "unused" (default: 14). */
@@ -176,6 +178,11 @@ export interface AuditSetupOptions {
   readonly scanSecurity?: boolean
 }
 
+export interface FormatAuditOptions {
+  readonly color?: boolean
+  readonly homeDir?: string
+}
+
 export interface CheckRemoteDriftOptions {
   readonly server: string
   readonly fetchFn?: (input: string | URL, init?: RequestInit) => Promise<Response>
@@ -186,6 +193,7 @@ export interface ArtifactActionResult {
   readonly slug: string
   readonly kind: CatalogItemKind
   readonly origin: LocalArtifactOrigin
+  readonly harness?: string
   readonly targetPath: string
   readonly action: "archived" | "deleted" | "would_archive" | "would_delete"
   readonly archivePath?: string
@@ -282,7 +290,7 @@ interface WatchedDir {
   readonly harness?: string
 }
 
-function standardArtifactDirs(homeDir: string, directory?: string): WatchedDir[] {
+function standardArtifactDirs(homeDir: string, directory?: string, projectOnly = false): WatchedDir[] {
   const dirs: WatchedDir[] = []
   const seen = new Set<string>()
   const add = (entry: WatchedDir) => {
@@ -303,10 +311,13 @@ function standardArtifactDirs(homeDir: string, directory?: string): WatchedDir[]
     }
   }
 
+  if (projectOnly) return dirs
+
   for (const rel of [".agents/skills", ".agent/skills"]) {
     add({ dir: path.join(homeDir, rel), kind: "skill", scope: "shared" })
   }
-  for (const { harness, rel } of HARNESS_SKILL_DIRS) {
+  for (const { harness, rel, builtin } of HARNESS_SKILL_DIRS) {
+    if (builtin) continue
     add({ dir: path.join(homeDir, rel), kind: "skill", scope: "harness", harness })
   }
   for (const rel of [".agents/agents", ".agent/agents"]) {
@@ -319,11 +330,15 @@ function standardArtifactDirs(homeDir: string, directory?: string): WatchedDir[]
   return dirs
 }
 
-export function scanBrokenSymlinks(homeDir: string, directory?: string): BrokenSymlinkEntry[] {
+export function scanBrokenSymlinks(
+  homeDir: string,
+  directory?: string,
+  options: { readonly projectOnly?: boolean } = {},
+): BrokenSymlinkEntry[] {
   const broken: BrokenSymlinkEntry[] = []
   const seen = new Set<string>()
 
-  for (const watched of standardArtifactDirs(homeDir, directory)) {
+  for (const watched of standardArtifactDirs(homeDir, directory, options.projectOnly)) {
     if (!existsSync(watched.dir)) continue
     let entries
     try {
@@ -447,7 +462,7 @@ function detectParityGaps(
   if (activeHarnesses.length < 2) return []
 
   const allItems: ReadonlyArray<LocalSkillRecord> = [
-    ...inventory.skills,
+    ...inventory.skills.filter((s) => !s.builtin),
     ...inventory.agents,
     ...inventory.rules,
   ]
@@ -600,11 +615,16 @@ export function auditLocalSetup(options: AuditSetupOptions = {}): SetupAuditRepo
     addAgentUse(ag.name, ag.runs, ag.runs)
   }
 
-  const skills = classifyArtifacts(inventory.skills, skillUsage, nowMs, graceDays)
-  const agents = classifyArtifacts(inventory.agents, agentUsage, nowMs, graceDays)
+  const projectOnly = Boolean(options.projectOnly)
+  const scopedSkills = inventory.skills.filter((s) => !s.builtin && (!projectOnly || s.origin === "project"))
+  const scopedAgents = inventory.agents.filter((a) => !projectOnly || a.origin === "project")
+  const scopedRules = inventory.rules.filter((r) => !projectOnly || r.origin === "project")
+
+  const skills = classifyArtifacts(scopedSkills, skillUsage, nowMs, graceDays)
+  const agents = classifyArtifacts(scopedAgents, agentUsage, nowMs, graceDays)
 
   // Rules hygiene
-  const ruleItems: AuditRuleEntry[] = inventory.rules.map((record) => {
+  const ruleItems: AuditRuleEntry[] = scopedRules.map((record) => {
     const lines = countLines(record.content)
     const estimatedTokens = estimateTokens(record.content)
     return {
@@ -630,19 +650,22 @@ export function auditLocalSetup(options: AuditSetupOptions = {}): SetupAuditRepo
     .sort((a, b) => b[1] - a[1])
     .map(([h]) => h)
 
-  const parityGaps = detectParityGaps(inventory, activeHarnesses, homeDir)
+  const parityGaps = projectOnly ? [] : detectParityGaps(inventory, activeHarnesses, homeDir)
 
   // Overlaps across skills, agents, and rules
-  const overlaps = [
+  const allOverlaps = [
     ...uniqueOverlapPairs(inventory.overlaps),
     ...uniqueOverlapPairs(inventory.agentOverlaps),
     ...uniqueOverlapPairs(inventory.ruleOverlaps),
   ]
+  const overlaps = projectOnly
+    ? allOverlaps.filter((o) => o.originA === "project" && o.originB === "project")
+    : allOverlaps
 
   // Security scan on local skills, agents, and rules
   const securityIssues: AuditSecurityIssue[] = []
   if (options.scanSecurity !== false) {
-    for (const item of [...inventory.skills, ...inventory.agents, ...inventory.rules]) {
+    for (const item of [...scopedSkills, ...scopedAgents, ...scopedRules]) {
       const scan = scanSkillSecurity(item.content, {
         fields: { name: item.name, description: item.description },
       })
@@ -661,7 +684,9 @@ export function auditLocalSetup(options: AuditSetupOptions = {}): SetupAuditRepo
   }
 
   const brokenSymlinks =
-    options.scanBrokenSymlinks === false ? [] : scanBrokenSymlinks(homeDir, options.directory)
+    options.scanBrokenSymlinks === false
+      ? []
+      : scanBrokenSymlinks(homeDir, options.directory, { projectOnly })
 
   const drift = options.drift ?? null
   const driftedCount = drift
@@ -830,7 +855,7 @@ function buildArchivePath(
   try {
     isDir = lstatSync(targetPath).isDirectory()
   } catch {}
-  const ext = record.kind === "skill" || isDir ? "" : path.extname(targetPath) || ".md"
+  const ext = isDir ? "" : path.extname(targetPath) || (record.kind === "skill" ? "" : ".md")
   let candidate = path.join(dir, `${record.slug}${ext}`)
   let suffix = 2
   while (existsSync(candidate) || allocated.has(candidate)) {
@@ -949,6 +974,16 @@ function executeArtifactRemoval(
 
   for (const { record, estimatedTokens } of records) {
     const targetPath = artifactTargetPath(record)
+    if (record.builtin && !options.force) {
+      skipped.push({
+        slug: record.slug,
+        kind: record.kind,
+        origin: record.origin,
+        targetPath,
+        reason: "harness built-in skill (re-run with --force to remove)",
+      })
+      continue
+    }
     if (record.origin === "project" && !options.force && isGitTracked(targetPath)) {
       skipped.push({
         slug: record.slug,
@@ -969,6 +1004,7 @@ function executeArtifactRemoval(
         slug: record.slug,
         kind: record.kind,
         origin: record.origin,
+        ...(record.harness ? { harness: record.harness } : {}),
         targetPath,
         action: options.deletePermanently ? "would_delete" : "would_archive",
         ...(archivePath ? { archivePath } : {}),
@@ -997,6 +1033,7 @@ function executeArtifactRemoval(
       slug: record.slug,
       kind: record.kind,
       origin: record.origin,
+      ...(record.harness ? { harness: record.harness } : {}),
       targetPath,
       action: options.deletePermanently ? "deleted" : "archived",
       ...(archivePath ? { archivePath } : {}),
@@ -1148,39 +1185,92 @@ export function pruneLocalSetup(
   }
 }
 
-export function formatAuditReport(report: SetupAuditReport, format: AuditFormat = "text"): string {
+function shortenHomePath(p: string, homeDir?: string): string {
+  if (!homeDir || !p) return p
+  const resolvedHome = path.resolve(homeDir)
+  if (p === resolvedHome) return "~"
+  if (p.startsWith(resolvedHome + path.sep)) return `~${p.slice(resolvedHome.length)}`
+  return p
+}
+
+export function formatAuditReport(
+  report: SetupAuditReport,
+  format: AuditFormat = "text",
+  options: FormatAuditOptions = {},
+): string {
   const md = format === "md"
+  const c = !md && Boolean(options.color)
+  const homeDir = options.homeDir
+  const paint = (code: string, text: string) => (c ? `\x1b[${code}m${text}\x1b[0m` : text)
+  const bold = (t: string) => paint("1", t)
+  const dim = (t: string) => paint("2", t)
+  const green = (t: string) => paint("32", t)
+  const yellow = (t: string) => paint("33", t)
+  const red = (t: string) => paint("31", t)
+  const cyan = (t: string) => paint("36", t)
+  const blue = (t: string) => paint("38;2;92;158;255", t)
+
   const lines: string[] = []
-  const heading = (title: string) => {
+  const heading = (title: string, badge?: string) => {
     if (lines.length > 0) lines.push("")
-    lines.push(md ? `## ${title}` : title)
+    if (md) {
+      lines.push(`## ${title}${badge ? ` (${badge})` : ""}`)
+    } else {
+      lines.push(`${bold(title)}${badge ? ` ${dim(`(${badge})`)}` : ""}`)
+    }
   }
-  const bullet = (text: string) => lines.push(md ? `- ${text}` : `  • ${text}`)
-  const code = (text: string) => (md ? `\`${text}\`` : text)
+  const bullet = (text: string, marker = "•", markerColor: (t: string) => string = blue) =>
+    lines.push(md ? `- ${text}` : `  ${markerColor(marker)} ${text}`)
+  const code = (text: string) => (md ? `\`${text}\`` : bold(text))
+  const fmtCount = (n: number, label: string, colorFn: (t: string) => string) =>
+    n > 0 ? colorFn(`${n} ${label}`) : dim(`${n} ${label}`)
 
   const { summary } = report
   const harnessLabel = report.activeHarnesses.length > 0 ? report.activeHarnesses.join(", ") : "none"
-  lines.push(md ? `# Setup Audit (${report.period})` : `Setup Audit (${report.period}, grace ${report.graceDays}d)`)
   lines.push(
-    `Active harnesses: ${harnessLabel} · Skills: ${summary.activeSkills} active, ${summary.recentSkills} recent, ${summary.unusedSkills} unused · Agents: ${summary.activeAgents} active, ${summary.unusedAgents} unused`,
+    md
+      ? `# Setup Audit (${report.period})`
+      : `${bold("Setup Audit")} ${dim(`(${report.period}, grace ${report.graceDays}d)`)}`,
   )
-  lines.push(
-    `Rules: ${summary.totalRules} (${summary.ruleLines} lines, ~${formatTokens(summary.ruleTokens)} tokens) · Overlaps: ${summary.overlaps} · Parity gaps: ${summary.parityGaps} · Security: ${summary.securityIssues} · Broken links: ${summary.brokenSymlinks}${report.drift ? ` · Drift: ${summary.driftedCount}` : ""}`,
-  )
+  if (md) {
+    lines.push(
+      `Active harnesses: ${harnessLabel} · Skills: ${summary.activeSkills} active, ${summary.recentSkills} recent, ${summary.unusedSkills} unused · Agents: ${summary.activeAgents} active, ${summary.unusedAgents} unused`,
+    )
+    lines.push(
+      `Rules: ${summary.totalRules} (${summary.ruleLines} lines, ~${formatTokens(summary.ruleTokens)} tokens) · Overlaps: ${summary.overlaps} · Parity gaps: ${summary.parityGaps} · Security: ${summary.securityIssues} · Broken links: ${summary.brokenSymlinks}${report.drift ? ` · Drift: ${summary.driftedCount}` : ""}`,
+    )
+  } else {
+    lines.push(
+      `${dim("Harnesses:")} ${harnessLabel}  ${dim("·")}  ${dim("Skills:")} ${green(`${summary.activeSkills} active`)}, ${cyan(`${summary.recentSkills} recent`)}, ${fmtCount(summary.unusedSkills, "unused", yellow)}  ${dim("·")}  ${dim("Agents:")} ${green(`${summary.activeAgents} active`)}, ${fmtCount(summary.unusedAgents, "unused", yellow)}`,
+    )
+    const driftSeg = report.drift
+      ? `  ${dim("·")}  ${dim("Drift:")} ${summary.driftedCount > 0 ? yellow(String(summary.driftedCount)) : dim("0")}`
+      : ""
+    lines.push(
+      `${dim("Rules:")} ${summary.totalRules} ${dim(`(${summary.ruleLines} lines, ~${formatTokens(summary.ruleTokens)} tokens)`)}  ${dim("·")}  ${dim("Overlaps:")} ${summary.overlaps > 0 ? yellow(String(summary.overlaps)) : dim("0")}  ${dim("·")}  ${dim("Parity:")} ${summary.parityGaps > 0 ? yellow(String(summary.parityGaps)) : dim("0")}  ${dim("·")}  ${dim("Security:")} ${summary.securityIssues > 0 ? red(String(summary.securityIssues)) : dim("0")}  ${dim("·")}  ${dim("Broken links:")} ${summary.brokenSymlinks > 0 ? red(String(summary.brokenSymlinks)) : dim("0")}${driftSeg}`,
+    )
+  }
 
   const unusedItems = [
     ...report.skills.filter((s) => s.status === "unused"),
     ...report.agents.filter((a) => a.status === "unused"),
   ]
   if (unusedItems.length > 0) {
-    heading(`Unused skills & agents (~${formatTokens(summary.unusedTokens)} prompt tokens)`)
+    heading("Unused skills & agents", `~${formatTokens(summary.unusedTokens)} prompt tokens`)
     for (const item of unusedItems) {
       const age = item.ageDays !== null ? `${Math.round(item.ageDays)}d old` : "unknown age"
+      const scopeLabel = `${item.record.kind}, ${item.record.origin}${item.record.harness ? `:${item.record.harness}` : ""}`
       bullet(
-        `${code(item.record.slug)} (${item.record.kind}, ${item.record.origin}${item.record.harness ? `:${item.record.harness}` : ""}) — ${age}, ~${formatTokens(item.estimatedTokens)} tokens`,
+        `${code(item.record.slug)} ${dim(`(${scopeLabel})`)} ${dim("—")} ${age}, ${dim(`~${formatTokens(item.estimatedTokens)} tokens`)}`,
+        "•",
+        yellow,
       )
     }
-    lines.push(md ? "" : `  Run \`skills prune\` to preview cleanup or \`skills prune --apply\` to archive.`)
+    if (!md) {
+      lines.push(
+        `  ${dim("Run")} ${cyan("skills prune")} ${dim("to preview cleanup or")} ${cyan("skills prune --apply")} ${dim("to archive.")}`,
+      )
+    }
   }
 
   const ruleOverlaps = report.overlaps.filter((o) => o.kind === "rule")
@@ -1188,11 +1278,15 @@ export function formatAuditReport(report: SetupAuditReport, format: AuditFormat 
     heading("Rules hygiene")
     for (const r of report.rules.bloated) {
       bullet(
-        `${code(r.record.name)} (${r.record.origin}) — ${r.lines} lines, ~${formatTokens(r.estimatedTokens)} tokens (bloated)`,
+        `${code(r.record.name)} ${dim(`(${r.record.origin})`)} ${dim("—")} ${r.lines} lines, ~${formatTokens(r.estimatedTokens)} tokens ${yellow("[bloated]")}`,
+        "!",
+        yellow,
       )
     }
     for (const pair of ruleOverlaps) {
-      bullet(`Overlap: ${code(pair.slugA)} ↔ ${code(pair.slugB)} (${Math.round(pair.score * 100)}%)`)
+      const labelA = pair.slugA === pair.slugB ? `${code(pair.slugA)} ${dim(`(${pair.originA})`)}` : code(pair.slugA)
+      const labelB = pair.slugA === pair.slugB ? `${code(pair.slugB)} ${dim(`(${pair.originB})`)}` : code(pair.slugB)
+      bullet(`Overlap: ${labelA} ${dim("↔")} ${labelB} ${yellow(`(${Math.round(pair.score * 100)}%)`)}`, "•", yellow)
     }
   }
 
@@ -1200,7 +1294,9 @@ export function formatAuditReport(report: SetupAuditReport, format: AuditFormat 
     heading("Cross-harness parity gaps")
     for (const gap of report.parityGaps) {
       bullet(
-        `${code(gap.slug)} (${gap.kind}) only in ${gap.presentHarness}, missing in ${gap.missingHarnesses.join(", ")} → move to ${code(gap.suggestedTarget)}`,
+        `${code(gap.slug)} ${dim(`(${gap.kind})`)} only in ${gap.presentHarness}, missing in ${gap.missingHarnesses.join(", ")} ${dim("→")} ${cyan(gap.suggestedTarget)}`,
+        "•",
+        blue,
       )
     }
   }
@@ -1209,7 +1305,9 @@ export function formatAuditReport(report: SetupAuditReport, format: AuditFormat 
   if (nonRuleOverlaps.length > 0) {
     heading("Local overlaps")
     for (const pair of nonRuleOverlaps) {
-      bullet(`${pair.kind}: ${code(pair.slugA)} ↔ ${code(pair.slugB)} (${Math.round(pair.score * 100)}%)`)
+      const labelA = pair.slugA === pair.slugB ? `${code(pair.slugA)} ${dim(`(${pair.originA})`)}` : code(pair.slugA)
+      const labelB = pair.slugA === pair.slugB ? `${code(pair.slugB)} ${dim(`(${pair.originB})`)}` : code(pair.slugB)
+      bullet(`${dim(`${pair.kind}:`)} ${labelA} ${dim("↔")} ${labelB} ${yellow(`(${Math.round(pair.score * 100)}%)`)}`, "•", yellow)
     }
   }
 
@@ -1217,36 +1315,71 @@ export function formatAuditReport(report: SetupAuditReport, format: AuditFormat 
     heading("Security findings")
     for (const issue of report.securityIssues) {
       const codes = issue.findings.map((f) => f.code).slice(0, 3).join(", ")
-      bullet(`${code(issue.slug)} (${issue.kind}) [${issue.status}] — ${codes || "review required"}`)
+      const statusBadge = issue.status === "block" ? red(`[${issue.status}]`) : yellow(`[${issue.status}]`)
+      bullet(
+        `${code(issue.slug)} ${dim(`(${issue.kind})`)} ${statusBadge} ${dim("—")} ${codes || "review required"}`,
+        issue.status === "block" ? "✗" : "!",
+        issue.status === "block" ? red : yellow,
+      )
     }
   }
 
   if (report.brokenSymlinks.length > 0) {
     heading("Broken symlinks")
     for (const link of report.brokenSymlinks) {
-      bullet(`${code(link.path)} → ${link.target || "(missing)"}`)
+      const shownPath = shortenHomePath(link.path, homeDir)
+      const shownTarget = link.target ? shortenHomePath(link.target, homeDir) : "(missing)"
+      bullet(`${code(shownPath)} ${dim("→")} ${dim(shownTarget)}`, "✗", red)
+    }
+    if (!md) {
+      lines.push(`  ${dim("Run")} ${cyan("skills prune --broken-links --apply")} ${dim("to remove dangling symlinks.")}`)
     }
   }
 
+  const drifted = report.drift
+    ? report.drift.items.filter(
+        (i) => i.status === "upstream_updated" || i.status === "better_fork_available",
+      )
+    : []
   if (report.drift) {
-    const drifted = report.drift.items.filter(
-      (i) => i.status === "upstream_updated" || i.status === "better_fork_available",
-    )
     if (drifted.length > 0) {
       heading("Upstream & fork drift")
       for (const d of drifted) {
         if (d.status === "better_fork_available" && d.betterFork) {
           bullet(
-            `${code(d.slug)} (${d.kind}): better fork ${code(d.betterFork.githubRepo ?? d.betterFork.slug)} (${Math.round(d.betterFork.steeredRate * 100)}% steer vs ${Math.round(d.upstreamSteeredRate * 100)}% upstream)`,
+            `${code(d.slug)} ${dim(`(${d.kind})`)}: better fork ${cyan(d.betterFork.githubRepo ?? d.betterFork.slug)} ${dim(`(${Math.round(d.betterFork.steeredRate * 100)}% steer vs ${Math.round(d.upstreamSteeredRate * 100)}% upstream)`)}`,
+            "•",
+            yellow,
           )
         } else {
-          bullet(`${code(d.slug)} (${d.kind}): upstream updated (${d.githubRepo ?? d.catalogItemId})`)
+          bullet(
+            `${code(d.slug)} ${dim(`(${d.kind})`)}: upstream updated ${dim(`(${d.githubRepo ?? d.catalogItemId})`)}`,
+            "•",
+            yellow,
+          )
         }
       }
     } else if (report.drift.offline) {
       lines.push("")
-      lines.push(`Remote drift check skipped (${report.drift.error ?? "offline"}).`)
+      lines.push(dim(`Remote drift check skipped (${report.drift.error ?? "offline"}).`))
     }
+  }
+
+  const totalFindings =
+    unusedItems.length +
+    report.rules.bloated.length +
+    report.parityGaps.length +
+    report.overlaps.length +
+    report.securityIssues.length +
+    report.brokenSymlinks.length +
+    drifted.length
+  if (totalFindings === 0) {
+    lines.push("")
+    lines.push(
+      md
+        ? "Setup looks clean — no unused items, bloated rules, parity gaps, overlaps, security findings, or broken symlinks."
+        : `${green("✓")} Setup looks clean — no unused items, bloated rules, parity gaps, overlaps, security findings, or broken symlinks.`,
+    )
   }
 
   return `${lines.join("\n")}\n`

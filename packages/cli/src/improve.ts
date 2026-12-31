@@ -30,6 +30,7 @@ import {
 } from "@mi-share/core"
 import type { PeerRecommendation } from "@mi-share/shared"
 import { loadConfig, resolveServerUrl } from "./config"
+import { supportsColor } from "./logo"
 import {
   createCollectProgressUpdater,
   createProgressTracker,
@@ -43,7 +44,7 @@ import { fetchCommunityBenchmarks, type CliFetchOptions } from "./stats"
 const FORMATS = ["text", "md", "json"] as const
 const SCOPES = ["project", "developer"] as const
 
-export const IMPROVE_HELP = `mi-share improve [options]
+export const IMPROVE_HELP = `skills improve [options]
 
 Mine your local sessions across all installed harnesses (plus optional merged PR reviews via \`gh\`)
 for concrete improvements to AGENTS.md, permissions, skills, subagents, and model routing.
@@ -61,6 +62,7 @@ Options:
       --compare                Augment proposals with community skill upgrade & model-fit benchmarks
       --server <url>           Override Skills server URL for --compare
       --format <format>        text | md | json (default: text)
+      --json                   Shortcut for --format json
       --apply <id|all>         Apply one proposal by id, or all proposals
       --ai                     Run one-shot LLM synthesis via an installed harness CLI
       --agent                  Launch an interactive investigation session
@@ -104,7 +106,8 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
         .filter(Boolean)
     : undefined
 
-  const progress = createProgressTracker({ enabled: values.format !== "json" })
+  const format = values.json ? "json" : values.format
+  const progress = createProgressTracker({ enabled: format !== "json" })
 
   const collectStep = progress.start("Scanning harnesses")
   const dataset = collectAllHarnesses({
@@ -136,12 +139,21 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
     const server = resolveServerUrl(cfg, values.server)
     const weeks = weeksFromPeriod(since, nowMs, { maxWeeks: 12 })
     const fetchFn = options.fetchFn ?? fetch
+    const dossierStep = progress.start("Fetching peer recommendations & drift", shortServerLabel(server))
     const [recRes, driftRes] = await Promise.all([
       fetchPeerRecommendations(stats, inventory, { server, weeks, limit: 6, fetchFn }),
       checkRemoteDrift(inventory, { server, fetchFn }),
     ])
     if (recRes.ok) recommendations = recRes.data.items
     drift = driftRes
+    if (!recRes.ok && driftRes.offline) {
+      dossierStep.warn("offline — continuing with local data", "Peer signals unavailable")
+    } else {
+      dossierStep.succeed(
+        `${recommendations.length} recommendations · ${driftRes.checked} drift checks`,
+        "Fetched peer signals",
+      )
+    }
   }
 
   const audit: SetupAuditReport = auditLocalSetup({
@@ -314,7 +326,7 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
       action: p.actionHint ?? "skills improve --agent",
     }))
 
-    if (values.format === "json") {
+    if (format === "json") {
       process.stdout.write(
         `${JSON.stringify({ applied: appliedOutput, ...(skippedAdvisory.length > 0 ? { skippedAdvisory } : {}) }, null, 2)}\n`,
       )
@@ -352,7 +364,7 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
     now: nowMs,
   })
 
-  if (values.format === "json") {
+  if (format === "json") {
     const output = {
       ...report,
       ...(values.compare
@@ -367,16 +379,17 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
     return 0
   }
 
-  process.stdout.write(formatImproveReport(report, values.format as ImproveFormat))
+  const color = format === "text" && supportsColor(process.stdout)
+  process.stdout.write(formatImproveReport(report, format as ImproveFormat, { color }))
 
   if (recentImpact.length > 0) {
-    process.stdout.write(`\n${formatJournalImpact(recentImpact, values.format as ImproveFormat)}`)
+    process.stdout.write(`\n${formatJournalImpact(recentImpact, format as ImproveFormat, { color })}`)
   }
 
   if (comparison) {
-    process.stdout.write(`\n${formatBenchmarkComparison(comparison, values.format as BenchmarkFormat)}`)
+    process.stdout.write(`\n${formatBenchmarkComparison(comparison, format as BenchmarkFormat)}`)
   } else if (benchmarkError) {
-    process.stderr.write(`\nmi-share improve --compare: ${benchmarkError}\n`)
+    process.stderr.write(`\nskills improve --compare: ${benchmarkError}\n`)
   }
 
   return 0
@@ -389,6 +402,7 @@ function parseImprove(argv: string[]) {
     options: {
       period: { type: "string", default: "30d" },
       format: { type: "string", default: "text" },
+      json: { type: "boolean", default: false },
       scope: { type: "string", default: "project" },
       project: { type: "boolean", default: false },
       pr: { type: "boolean", default: false },

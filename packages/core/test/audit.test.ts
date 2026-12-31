@@ -340,4 +340,38 @@ describe("pruneLocalSetup and removeLocalArtifact", () => {
       archivedTargetValid: true,
     })
   })
+
+  test("excludes harness built-in skills from audit/prune/parity and protects them from remove without --force", () => {
+    const home = makeTempDir()
+    const builtinDir = path.join(home, ".gemini", "antigravity-cli", "builtin", "skills")
+    const builtinFile = writeSkill(builtinDir, "antigravity-guide", "Internal Antigravity built-in guide.", 60)
+    writeSkill(path.join(home, ".agents", "skills"), "user-skill", "User installed skill.", 60)
+
+    const report = auditLocalSetup({
+      homeDir: home,
+      now: TEST_NOW_MS,
+      stats: makeTestStats({
+        harnesses: [
+          { harness: "antigravity", turns: 10 },
+          { harness: "claude", turns: 10 },
+        ],
+      }),
+    })
+    const pruned = pruneLocalSetup(report, { homeDir: home, apply: true, now: TEST_NOW_MS })
+    const removeBlocked = removeLocalArtifact("antigravity-guide", { homeDir: home, now: TEST_NOW_MS })
+
+    expect({
+      auditedSlugs: report.skills.map((s) => s.record.slug),
+      paritySlugs: report.parityGaps.map((g) => g.slug),
+      prunedSlugs: pruned.items.map((i) => i.slug),
+      removeSkipped: removeBlocked.skipped.length,
+      builtinIntact: existsSync(builtinFile),
+    }).toEqual({
+      auditedSlugs: ["user-skill"],
+      paritySlugs: [],
+      prunedSlugs: ["user-skill"],
+      removeSkipped: 1,
+      builtinIntact: true,
+    })
+  })
 })

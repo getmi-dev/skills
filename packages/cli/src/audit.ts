@@ -23,6 +23,7 @@ import {
 } from "@mi-share/core"
 import { formatTokens } from "@mi-share/shared"
 import { loadConfig, resolveServerUrl } from "./config"
+import { supportsColor } from "./logo"
 import {
   createCollectProgressUpdater,
   createProgressTracker,
@@ -281,7 +282,15 @@ export async function runAudit(
     const cfg = loadConfig(homeDir)
     const server = resolveServerUrl(cfg, values.server)
     const driftStep = progress.start("Checking upstream drift", shortServerLabel(server))
-    drift = await checkRemoteDrift(inventory, {
+    const driftInventory = values.project
+      ? {
+          ...inventory,
+          skills: inventory.skills.filter((s) => s.origin === "project"),
+          agents: inventory.agents.filter((a) => a.origin === "project"),
+          rules: inventory.rules.filter((r) => r.origin === "project"),
+        }
+      : inventory
+    drift = await checkRemoteDrift(driftInventory, {
       server,
       ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
     })
@@ -296,6 +305,7 @@ export async function runAudit(
   const report = auditLocalSetup({
     directory,
     homeDir,
+    projectOnly: values.project,
     period: values.period,
     graceDays,
     now: nowMs,
@@ -314,9 +324,10 @@ export async function runAudit(
     return 0
   }
 
-  process.stdout.write(formatAuditReport(report, format as AuditFormat))
+  const color = format === "text" && supportsColor(process.stdout)
+  process.stdout.write(formatAuditReport(report, format as AuditFormat, { color, homeDir }))
   if (recentImpact.length > 0) {
-    process.stdout.write(`\n${formatJournalImpact(recentImpact, format as AuditFormat)}`)
+    process.stdout.write(`\n${formatJournalImpact(recentImpact, format as AuditFormat, { color })}`)
   }
   return 0
 }
@@ -375,6 +386,7 @@ export async function runPrune(
   const report = auditLocalSetup({
     directory,
     homeDir,
+    projectOnly: values.project,
     period: values.period,
     graceDays,
     now: nowMs,
@@ -427,8 +439,21 @@ export async function runPrune(
     return 0
   }
 
+  const color = supportsColor(process.stdout)
+  const paint = (code: string, text: string) => (color ? `\x1b[${code}m${text}\x1b[0m` : text)
+  const bold = (t: string) => paint("1", t)
+  const dim = (t: string) => paint("2", t)
+  const green = (t: string) => paint("32", t)
+  const yellow = (t: string) => paint("33", t)
+  const cyan = (t: string) => paint("36", t)
+  const red = (t: string) => paint("31", t)
+  const shortPath = (p: string) => {
+    const resolvedHome = path.resolve(homeDir)
+    return p.startsWith(resolvedHome + path.sep) ? `~${p.slice(resolvedHome.length)}` : p
+  }
+
   if (result.items.length === 0 && result.brokenLinks.length === 0 && result.skipped.length === 0) {
-    console.log(`Nothing to prune (period ${values.period}, grace ${values.grace}).`)
+    console.log(`${green("✓")} Nothing to prune ${dim(`(period ${values.period}, grace ${values.grace})`)}.`)
     return 0
   }
 
@@ -440,29 +465,35 @@ export async function runPrune(
       ? "Would delete"
       : "Would archive"
 
+  const headerTitle = result.applied ? bold("Prune complete") : bold("Prune dry-run")
   console.log(
-    `${result.applied ? "Prune complete" : "Prune dry-run"} (${values.period}, grace ${values.grace}): ${result.items.length} item${result.items.length === 1 ? "" : "s"}, ~${formatTokens(result.estimatedTokensFreed)} tokens`,
+    `${headerTitle} ${dim(`(${values.period}, grace ${values.grace}):`)} ${result.items.length} item${result.items.length === 1 ? "" : "s"}, ${dim(`~${formatTokens(result.estimatedTokensFreed)} tokens`)}`,
   )
   for (const item of result.items) {
-    const dest = item.archivePath ? ` → ${item.archivePath}` : ""
-    console.log(`  • ${verb} ${item.slug} (${item.kind}, ${item.origin})${dest}`)
+    const scope = `${item.kind}, ${item.origin}${item.harness ? `:${item.harness}` : ""}`
+    const dest = item.archivePath ? ` ${dim("→")} ${dim(shortPath(item.archivePath))}` : ""
+    const glyph = result.applied ? green("✓") : yellow("•")
+    const verbStyled = result.mode === "delete" ? red(verb) : result.applied ? green(verb) : yellow(verb)
+    console.log(`  ${glyph} ${verbStyled} ${bold(item.slug)} ${dim(`(${scope})`)}${dest}`)
   }
   for (const skip of result.skipped) {
-    console.log(`  • Skipped ${skip.slug} (${skip.origin}): ${skip.reason}`)
+    console.log(`  ${yellow("!")} Skipped ${bold(skip.slug)} ${dim(`(${skip.origin}):`)} ${dim(skip.reason)}`)
   }
   if (result.brokenLinks.length > 0) {
     console.log(
-      `  • ${result.applied ? "Removed" : "Would remove"} ${result.brokenLinks.length} broken symlink${result.brokenLinks.length === 1 ? "" : "s"}`,
+      `  ${result.applied ? green("✓") : yellow("•")} ${result.applied ? "Removed" : "Would remove"} ${result.brokenLinks.length} broken symlink${result.brokenLinks.length === 1 ? "" : "s"}`,
     )
   }
   if (result.applied && result.cleanedSymlinks.length > 0) {
-    console.log(`Cleaned ${result.cleanedSymlinks.length} dangling symlink${result.cleanedSymlinks.length === 1 ? "" : "s"}.`)
+    console.log(`${green("✓")} Cleaned ${result.cleanedSymlinks.length} dangling symlink${result.cleanedSymlinks.length === 1 ? "" : "s"}.`)
   }
   if (result.applied && result.updatedLockfiles.length > 0) {
-    console.log(`Updated lockfiles: ${result.updatedLockfiles.join(", ")}`)
+    console.log(`${dim("Updated lockfiles:")} ${result.updatedLockfiles.map(shortPath).join(", ")}`)
   }
   if (!result.applied) {
-    console.log("Re-run with --apply to execute (archives under ~/.agents/.archive/ by default).")
+    console.log(
+      `\n${dim("Re-run with")} ${cyan("skills prune --apply")} ${dim("to execute (archives under ~/.agents/.archive/ by default).")}`,
+    )
   }
 
   return 0
@@ -557,6 +588,18 @@ export async function runRemove(
     return 1
   }
 
+  const color = supportsColor(process.stdout)
+  const paint = (code: string, text: string) => (color ? `\x1b[${code}m${text}\x1b[0m` : text)
+  const bold = (t: string) => paint("1", t)
+  const dim = (t: string) => paint("2", t)
+  const green = (t: string) => paint("32", t)
+  const yellow = (t: string) => paint("33", t)
+  const red = (t: string) => paint("31", t)
+  const shortPath = (p: string) => {
+    const resolvedHome = path.resolve(homeDir)
+    return p.startsWith(resolvedHome + path.sep) ? `~${p.slice(resolvedHome.length)}` : p
+  }
+
   for (const item of result.removed) {
     const label =
       item.action === "archived"
@@ -566,17 +609,24 @@ export async function runRemove(
           : item.action === "would_archive"
             ? "Would archive"
             : "Would delete"
-    const dest = item.archivePath ? ` → ${item.archivePath}` : ""
-    console.log(`${label} ${item.slug} (${item.kind}, ${item.origin})${dest}`)
+    const scope = `${item.kind}, ${item.origin}${item.harness ? `:${item.harness}` : ""}`
+    const dest = item.archivePath ? ` ${dim("→")} ${dim(shortPath(item.archivePath))}` : ""
+    const styledLabel =
+      item.action === "deleted" || item.action === "would_delete"
+        ? red(label)
+        : item.action === "archived"
+          ? green(label)
+          : yellow(label)
+    console.log(`${styledLabel} ${bold(item.slug)} ${dim(`(${scope})`)}${dest}`)
   }
   for (const skip of result.skipped) {
     console.error(`Skipped ${skip.slug} (${skip.origin}): ${skip.reason}`)
   }
   if (result.cleanedSymlinks.length > 0) {
-    console.log(`Cleaned ${result.cleanedSymlinks.length} dangling symlink${result.cleanedSymlinks.length === 1 ? "" : "s"}.`)
+    console.log(`${green("✓")} Cleaned ${result.cleanedSymlinks.length} dangling symlink${result.cleanedSymlinks.length === 1 ? "" : "s"}.`)
   }
   if (result.updatedLockfiles.length > 0) {
-    console.log(`Updated lockfiles: ${result.updatedLockfiles.join(", ")}`)
+    console.log(`${dim("Updated lockfiles:")} ${result.updatedLockfiles.map(shortPath).join(", ")}`)
   }
 
   return result.removed.length > 0 ? 0 : 1

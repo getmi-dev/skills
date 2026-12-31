@@ -34,6 +34,7 @@ import {
   type AutoSyncInterval,
   type AutoSyncMode,
 } from "./config"
+import { supportsColor } from "./logo"
 import {
   dispatchNotifications,
   HYGIENE_NUDGE_COOLDOWN_MS,
@@ -1057,17 +1058,26 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
       return 0
     }
 
-    stdout("mi-share auto status\n")
-    stdout(`  Auto-sync:     ${autoCfg.enabled ? "enabled" : "disabled (opt-in; run \`mi-share auto on\`)"}\n`)
-    stdout(`  Schedule:      ${autoCfg.interval} (${autoCfg.mode})\n`)
-    stdout(`  Backend:       ${backend}${installedFiles.length > 0 ? ` (${installedFiles.length} unit file(s) installed)` : ""}\n`)
-    stdout(`  Last run:      ${autoCfg.lastRunAt ?? "never"}\n`)
+    const color = !options.writeStdout && supportsColor(process.stdout)
+    const paint = (code: string, text: string) => (color ? `\x1b[${code}m${text}\x1b[0m` : text)
+    const bold = (t: string) => paint("1", t)
+    const dim = (t: string) => paint("2", t)
+    const green = (t: string) => paint("32", t)
+    const yellow = (t: string) => paint("33", t)
+    const red = (t: string) => paint("31", t)
+
+    stdout(`${bold("mi-share auto status")}\n`)
+    stdout(`  ${dim("Auto-sync:")}     ${autoCfg.enabled ? green("enabled") : dim("disabled (opt-in; run `skills auto on`)")}\n`)
+    stdout(`  ${dim("Schedule:")}      ${autoCfg.interval} ${dim(`(${autoCfg.mode})`)}\n`)
+    stdout(`  ${dim("Backend:")}       ${backend}${installedFiles.length > 0 ? dim(` (${installedFiles.length} unit file(s) installed)`) : ""}\n`)
+    stdout(`  ${dim("Last run:")}      ${autoCfg.lastRunAt ?? dim("never")}\n`)
     if (autoCfg.lastStatus) {
-      stdout(`  Last status:   ${autoCfg.lastStatus}${autoCfg.lastError ? ` (${autoCfg.lastError})` : ""}\n`)
+      const statusStyled = autoCfg.lastStatus === "ok" ? green("ok") : red("error")
+      stdout(`  ${dim("Last status:")}   ${statusStyled}${autoCfg.lastError ? ` ${yellow(`(${autoCfg.lastError})`)}` : ""}\n`)
     }
-    stdout(`  Hygiene nudge: ${autoCfg.hygieneNudges ? "enabled (max once per 7d)" : "disabled (opt-in)"}\n`)
-    stdout(`  Auto-update:   ${cfg.autoUpdate?.enabled ? `enabled (every ${cfg.autoUpdate.checkIntervalHours}h)` : "disabled"}\n`)
-    stdout(`  Notifications: ${cfg.notifications?.enabled ? `enabled (${cfg.notifications.channels.join(", ")})` : "disabled"}\n`)
+    stdout(`  ${dim("Hygiene nudge:")} ${autoCfg.hygieneNudges ? green("enabled (max once per 7d)") : dim("disabled (opt-in; pass `--hygiene`)")}\n`)
+    stdout(`  ${dim("Auto-update:")}   ${cfg.autoUpdate?.enabled ? green(`enabled (every ${cfg.autoUpdate.checkIntervalHours}h)`) : dim("disabled")}\n`)
+    stdout(`  ${dim("Notifications:")} ${cfg.notifications?.enabled ? green(`enabled (${cfg.notifications.channels.join(", ")})`) : dim("disabled")}\n`)
     return 0
   }
 

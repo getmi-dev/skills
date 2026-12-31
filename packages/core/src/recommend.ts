@@ -15,6 +15,25 @@ import { weeksFromPeriod, type Stats } from "./stats"
 
 export type RecommendFormat = "text" | "md"
 
+export interface FormatRecommendOptions {
+  readonly color?: boolean
+}
+
+export function formatInstallCommand(item: {
+  readonly slug: string
+  readonly kind: string
+  readonly githubRepo?: string | null
+}): string {
+  if (item.githubRepo) {
+    if (item.kind === "agent") return `skills agents install ${item.githubRepo} --agent ${item.slug}`
+    if (item.kind === "rule") return `skills rules install ${item.githubRepo} --rule ${item.slug}`
+    return `skills add ${item.githubRepo} --skill ${item.slug}`
+  }
+  if (item.kind === "agent") return `skills agents install ${item.slug}`
+  if (item.kind === "rule") return `skills rules install ${item.slug}`
+  return `skills add ${item.slug}`
+}
+
 export interface FetchPeerRecommendationsOptions {
   readonly server: string
   readonly weeks?: number
@@ -202,27 +221,49 @@ export async function fetchPeerRecommendations(
 export function formatRecommendations(
   res: FetchPeerRecommendationsResult | RecommendationsResponse,
   format: RecommendFormat = "text",
+  options: FormatRecommendOptions = {},
 ): string {
   const isResult = "data" in res && "ok" in res
   const data = isResult ? res.data : res
   const md = format === "md"
+  const c = !md && Boolean(options.color)
+  const paint = (code: string, text: string) => (c ? `\x1b[${code}m${text}\x1b[0m` : text)
+  const bold = (t: string) => paint("1", t)
+  const dim = (t: string) => paint("2", t)
+  const cyan = (t: string) => paint("36", t)
+  const green = (t: string) => paint("32", t)
+  const yellow = (t: string) => paint("33", t)
+  const blue = (t: string) => paint("38;2;92;158;255", t)
+  const red = (t: string) => paint("31", t)
+
   const out: string[] = []
 
   const headerMeta = `${data.weeks}w · ${data.peerPoolSize} peer${data.peerPoolSize === 1 ? "" : "s"}`
-  out.push(md ? `# Peer Recommendations (${headerMeta})` : `Peer Recommendations (${headerMeta})`)
+  out.push(
+    md
+      ? `# Peer Recommendations (${headerMeta})`
+      : `${bold("Peer Recommendations")} ${dim(`(${headerMeta})`)}`,
+  )
 
   if (isResult && !res.ok) {
     out.push(
       res.offline
-        ? `Recommendations unavailable offline (${res.error ?? "server unreachable"}).`
-        : `Recommendations blocked: ${res.error ?? "unknown error"}`,
+        ? yellow(`Recommendations unavailable offline (${res.error ?? "server unreachable"}).`)
+        : red(`Recommendations blocked: ${res.error ?? "unknown error"}`),
     )
     return `${out.join("\n")}\n`
   }
 
   if (data.items.length === 0) {
-    out.push("No peer recommendations matched your current stack in this window.")
+    out.push(dim("No peer recommendations matched your current stack in this window."))
     return `${out.join("\n")}\n`
+  }
+
+  const paintReason = (kind: RecommendationReasonKind, label: string) => {
+    if (!c) return `(${label})`
+    if (kind === "friction_match") return yellow(`(${label})`)
+    if (kind === "harness_fit") return green(`(${label})`)
+    return blue(`(${label})`)
   }
 
   for (const rec of data.items) {
@@ -234,20 +275,28 @@ export function formatRecommendations(
       metrics.push(`${item.invocations} runs`, `${Math.round(item.steeredRate * 100)}% steer`)
     }
     if (item.diffKeptRate !== null) metrics.push(`${Math.round(item.diffKeptRate * 100)}% diff-kept`)
-    if (rec.matchingPeers > 0) metrics.push(`${rec.matchingPeers} peers`)
-    const installCmd = `skills add ${item.githubRepo ?? item.slug}`
+    if (rec.matchingPeers > 0) {
+      metrics.push(`${rec.matchingPeers} peer${rec.matchingPeers === 1 ? "" : "s"}`)
+    }
+    const installCmd = formatInstallCommand(item)
     const prefix = md ? "- " : "    "
 
     out.push("")
     out.push(
       md
         ? `## \`${item.slug}\` [${item.kind}] — ${reasonTag}`
-        : `  • ${item.slug} [${item.kind}]${repoPart}  (${reasonTag})`,
+        : `  ${blue("•")} ${bold(item.slug)} ${cyan(`[${item.kind}]`)}${repoPart ? dim(repoPart) : ""}  ${paintReason(rec.reasonKind, reasonTag)}`,
     )
     out.push(`${prefix}${rec.reason}`)
-    if (metrics.length > 0) out.push(`${prefix}${md ? `Telemetry: ${metrics.join(" · ")}${repoPart}` : metrics.join(" · ")}`)
-    if (rec.matchedSignals.length > 0) out.push(`${prefix}Matched signals: ${rec.matchedSignals.join(", ")}`)
-    out.push(`${prefix}Install: ${md ? `\`${installCmd}\`` : installCmd}`)
+    if (metrics.length > 0) {
+      out.push(
+        `${prefix}${md ? `Telemetry: ${metrics.join(" · ")}${repoPart}` : dim(metrics.join(" · "))}`,
+      )
+    }
+    if (rec.matchedSignals.length > 0) {
+      out.push(`${prefix}${dim("Matched signals:")} ${rec.matchedSignals.join(", ")}`)
+    }
+    out.push(`${prefix}${dim("Install:")} ${md ? `\`${installCmd}\`` : green(installCmd)}`)
   }
 
   return `${out.join("\n")}\n`

@@ -12,6 +12,7 @@ import {
 } from "@mi-share/core"
 import { loadLocalInputs } from "./audit"
 import { loadConfig, resolveServerUrl } from "./config"
+import { supportsColor } from "./logo"
 import { shortServerLabel } from "./progress"
 
 export const RECOMMEND_HELP = `skills recommend [options]
@@ -129,7 +130,7 @@ export async function runRecommend(
   })
   if (res.ok) {
     fetchStep.succeed(
-      `${res.data.items.length} recommendation${res.data.items.length === 1 ? "" : "s"} · ${res.data.peerPoolSize} peers`,
+      `${res.data.items.length} recommendation${res.data.items.length === 1 ? "" : "s"} · ${res.data.peerPoolSize} peer${res.data.peerPoolSize === 1 ? "" : "s"}`,
       "Fetched peer recommendations",
     )
   } else if (res.offline) {
@@ -160,6 +161,7 @@ export async function runRecommend(
     return !res.ok && !res.offline ? 1 : 0
   }
 
-  process.stdout.write(formatRecommendations(res, format as RecommendFormat))
+  const color = format === "text" && supportsColor(process.stdout)
+  process.stdout.write(formatRecommendations(res, format as RecommendFormat, { color }))
   return !res.ok && !res.offline ? 1 : 0
 }
