@@ -1,6 +1,7 @@
 // Local-first community benchmark comparison (`mi-share stats --compare` & `mi-share improve --compare`).
 // Compares local Stats + LocalSkillInventory against GET /api/v1/benchmarks entirely on-device
 // without sending any prompts, paths, or secrets.
+import os from "node:os"
 import {
   findSimilarDocs,
   slugify,
@@ -16,7 +17,7 @@ import {
   type SimilarityDoc,
   type SkillUpgradeSuggestion,
 } from "@mi-share/shared"
-import type { ImproveProposal, ImproveScope } from "./improve"
+import { portablePath, type ImproveProposal, type ImproveScope } from "./improve"
 import type { LocalSkillInventory, LocalSkillRecord } from "./skills"
 import type { Stats } from "./stats"
 
@@ -474,6 +475,12 @@ export function compareStatsToBenchmarks(
   }
 }
 
+export interface BuildBenchmarkImproveOptions {
+  readonly inventory?: LocalSkillInventory
+  readonly baseDir?: string
+  readonly homeDir?: string
+}
+
 /**
  * Converts community benchmark comparison findings into concrete `ImproveProposal` items
  * to augment `mi-share improve --compare`.
@@ -481,21 +488,35 @@ export function compareStatsToBenchmarks(
 export function buildBenchmarkImproveProposals(
   comparison: BenchmarkComparison,
   scope: ImproveScope = "project",
+  options: BuildBenchmarkImproveOptions = {},
 ): ImproveProposal[] {
   const proposals: ImproveProposal[] = []
   const agentsMdTarget = scope === "developer" ? "~/.agents/AGENTS.md" : "AGENTS.md"
+  const homeDir = options.homeDir ?? os.homedir()
+  const inventory = options.inventory
 
   for (const upgrade of comparison.skillUpgrades.slice(0, 3)) {
     const cs = upgrade.communitySkill
     const slug = slugify(cs.slug)
     const id = `benchmark-skill-upgrade-${slug}`
-    const installHint = cs.githubRepo ? `mi-share skills install ${cs.githubRepo}` : null
+    const localRecord =
+      inventory?.bySlug.get(upgrade.localSlug) ??
+      inventory?.agentsBySlug.get(upgrade.localSlug) ??
+      inventory?.rulesBySlug.get(upgrade.localSlug)
+    const targetPath = localRecord
+      ? portablePath(localRecord.filePath, options.baseDir, homeDir, agentsMdTarget)
+      : agentsMdTarget
+    const diffCmd = `skills diff ${upgrade.localSlug} ${cs.slug}`
+    const installHint = `skills add ${cs.githubRepo ?? cs.slug}`
+    const sharedTopics = upgrade.sharedTokens.slice(0, 6).join(", ")
     const content = [
       `<!-- mi-improve:${id} -->`,
-      `## Community skill benchmark: evaluate \`${cs.slug}\` over local \`${upgrade.localSlug}\``,
+      `## Surgical upgrade hint: compare \`${upgrade.localSlug}\` with community \`${cs.slug}\``,
       "",
       `- ${upgrade.reason}`,
-      ...(installHint ? [`- Install or diff against upstream with: \`${installHint}\``] : []),
+      `- Inspect exact differences: \`${diffCmd}\``,
+      ...(sharedTopics ? [`- Focus adoption around shared workflow areas: ${sharedTopics}.`] : []),
+      `- Or install the community version directly: \`${installHint}\``,
       ...(cs.githubUrl ? [`- Upstream reference: ${cs.githubUrl}`] : []),
     ].join("\n")
 
@@ -504,20 +525,23 @@ export function buildBenchmarkImproveProposals(
       kind: "skill",
       scope,
       confidence: "measured",
-      title: `Try low-friction community ${cs.kind} \`${cs.slug}\` (replacing \`${upgrade.localSlug}\`)`,
-      summary: upgrade.reason,
+      title: `Improve local \`${upgrade.localSlug}\` using lower-friction community ${cs.kind} \`${cs.slug}\``,
+      summary: `${upgrade.reason} Run \`${diffCmd}\` to inspect surgical improvements to adopt.`,
       evidence: [
-        `Similarity ${Math.round(upgrade.similarityScore * 100)}% (shared: ${upgrade.sharedTokens.slice(0, 6).join(", ") || cs.slug})`,
+        `Similarity ${Math.round(upgrade.similarityScore * 100)}% (shared: ${sharedTopics || cs.slug})`,
         `Community telemetry: ${cs.invocations} uses by ${cs.uniqueUsers} builders · ${pctStr(cs.steeredRate)} steered · ${pctStr(cs.undoRate)} undo`,
-        ...(installHint ? [`Install via: ${installHint}`] : []),
+        `Diff command: ${diffCmd}`,
+        `Install via: ${installHint}`,
       ],
-      targetPath: agentsMdTarget,
+      targetPath,
       content,
       impactEstimate:
         upgrade.localSteeredRate !== null && cs.steeredRate < upgrade.localSteeredRate
           ? `Could cut steering from ${pctStr(upgrade.localSteeredRate)} toward ${pctStr(cs.steeredRate)}`
           : `Community-proven ${cs.kind} (${pctStr(cs.steeredRate)} steered)`,
       source: "heuristic",
+      autoApply: false,
+      actionHint: diffCmd,
     })
   }
 

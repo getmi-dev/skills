@@ -3,13 +3,15 @@
 // covering 7 analyzers: permissions, failed commands + recovery, rereads/loops, steering/corrections,
 // repeated workflows, model routing, and human PR review comments.
 // Stage 2: Optional `--ai` synthesis via any auto-detected installed harness CLI, or `--agent` dossier handoff.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { duration, normalizeCommand, sanitizeCommandPrefix, slugify } from "@mi-share/shared"
+import { duration, formatTokens, normalizeCommand, sanitizeCommandPrefix, slugify, type PeerRecommendation } from "@mi-share/shared"
+import { auditLocalSetup, type SetupAuditReport } from "./audit"
 import { collectAllHarnesses } from "./collectors/index"
 import { runOneShotSynthesis } from "./harness-cli"
 import type { CollectOptions, CollectorDataset, NormalizedSession, NormalizedTurn } from "./model"
+import type { LocalSkillInventory } from "./skills"
 import { classifyTool, computeStats, type Stats, type StatsGitRunner } from "./stats"
 
 export type ImproveProposalKind = "agents_md" | "skill" | "agent" | "permission" | "routing"
@@ -32,6 +34,10 @@ export interface ImproveProposal {
   readonly impactEstimate?: string
   readonly source?: ImproveProposalSource
   readonly sessionIds?: ReadonlyArray<string>
+  /** Set to false for advisory/manual proposals that should not be auto-appended into live prompt/skill files. */
+  readonly autoApply?: boolean
+  /** Optional CLI command hint for advisory proposals. */
+  readonly actionHint?: string
 }
 
 export interface SteeringSample {
@@ -95,6 +101,16 @@ export interface ImproveOptions extends CollectOptions {
   readonly checkDiffKept?: boolean
   readonly gitRunner?: StatsGitRunner
   readonly includeApplied?: boolean
+  /** Precomputed stats to avoid re-scanning and recomputing metrics when caller already ran computeStats(). */
+  readonly stats?: Stats
+  /** Precomputed local setup audit to mine hygiene proposals and enrich --ai prompts without re-scanning. */
+  readonly audit?: SetupAuditReport
+  /** Precomputed local inventory for lightweight audit hygiene checks. */
+  readonly inventory?: LocalSkillInventory
+  /** Include local setup hygiene proposals (bloated rules, parity gaps, dormant skills); default true. */
+  readonly includeAudit?: boolean
+  /** Optional peer workflow recommendations to include in --ai synthesis prompts. */
+  readonly recommendations?: ReadonlyArray<PeerRecommendation>
   /** Enable Stage 2 LLM synthesis via an installed harness CLI (default false for fast offline mining). */
   readonly ai?: boolean
   /** Optional `harness[/model]` override for `--ai`. */
@@ -156,11 +172,13 @@ export async function analyzeImprove(dataset: CollectorDataset, options: Improve
   const homeDir = options.homeDir ?? os.homedir()
 
   options.onImproveProgress?.({ phase: "analyze_start" })
-  const stats = computeStats(dataset, {
-    ...options,
-    now: until,
-    checkDiffKept: options.checkDiffKept ?? true,
-  })
+  const stats =
+    options.stats ??
+    computeStats(dataset, {
+      ...options,
+      now: until,
+      checkDiffKept: options.checkDiffKept ?? true,
+    })
 
   const minedTurns: MinedTurn[] = []
   const seenSessions = new Set<string>()
@@ -186,6 +204,20 @@ export async function analyzeImprove(dataset: CollectorDataset, options: Improve
   const steeringSamples = collectSteeringSamples(minedTurns, undoSessions)
   const workflows = summarizeSessionWorkflows(minedTurns)
 
+  const audit =
+    options.audit ??
+    (options.includeAudit !== false
+      ? auditLocalSetup({
+          ...(baseDir ? { directory: baseDir } : {}),
+          homeDir,
+          now: until,
+          stats,
+          ...(options.inventory ? { inventory: options.inventory } : {}),
+          scanBrokenSymlinks: false,
+          scanSecurity: false,
+        })
+      : undefined)
+
   const proposals: ImproveProposal[] = [
     ...minePermissionProposals(minedTurns, scope, periodMs),
     ...mineFailedCommandProposals(failedCommands, scope),
@@ -193,6 +225,7 @@ export async function analyzeImprove(dataset: CollectorDataset, options: Improve
     ...mineSteeringProposals(steeringSamples, scope),
     ...mineWorkflowProposals(workflows, scope),
     ...mineRoutingProposals(stats, minedTurns, scope),
+    ...(audit ? mineSetupHygieneProposals(audit, scope, baseDir, homeDir) : []),
   ]
 
   options.onImproveProgress?.({
@@ -251,6 +284,8 @@ export async function analyzeImprove(dataset: CollectorDataset, options: Improve
       workflows,
       prComments: humanPrComments,
       baselineProposals: finalProposals,
+      audit,
+      recommendations: options.recommendations,
     })
     const synth = options.synthesizer ?? runOneShotSynthesis
     try {
@@ -1263,7 +1298,181 @@ function minePrReviewProposals(comments: ReadonlyArray<PrReviewCommentRecord>, s
   return proposals
 }
 
+// ── Analyzer 8: Local setup hygiene (bloated rules, parity gaps, dormant items) ─
+
+export function portablePath(filePath: string, baseDir: string | undefined, homeDir: string, fallback: string): string {
+  const resolved = path.resolve(filePath)
+  if (baseDir) {
+    const resolvedBase = path.resolve(baseDir)
+    if (resolved.startsWith(resolvedBase + path.sep)) {
+      return path.relative(resolvedBase, resolved).split(path.sep).join("/")
+    }
+  }
+  const resolvedHome = path.resolve(homeDir)
+  if (resolved.startsWith(resolvedHome + path.sep)) {
+    return `~/${path.relative(resolvedHome, resolved).split(path.sep).join("/")}`
+  }
+  return fallback
+}
+
+function mineSetupHygieneProposals(
+  audit: SetupAuditReport,
+  scope: ImproveScope,
+  baseDir: string | undefined,
+  homeDir: string,
+): ImproveProposal[] {
+  const proposals: ImproveProposal[] = []
+  const agentsMdTarget = targetPathFor(scope, "agents_md", "setup-hygiene")
+
+  for (const rule of audit.rules.bloated.slice(0, 2)) {
+    const slug = slugify(rule.record.slug || rule.record.name)
+    const id = `hygiene-bloated-rule-${slug}`
+    const ruleTarget = portablePath(rule.record.filePath, baseDir, homeDir, agentsMdTarget)
+    const content = [
+      `<!-- mi-improve:${id} -->`,
+      `## Rule hygiene: trim or split \`${rule.record.name}\``,
+      "",
+      `- \`${ruleTarget}\` is ${rule.lines} lines (~${formatTokens(rule.estimatedTokens)} tokens), which bloats every turn's prompt context.`,
+      "- Move task-specific procedures into on-demand skills under `~/.agents/skills/` and keep always-loaded rules crisp (< 300 lines, < 2.5k tokens).",
+    ].join("\n")
+
+    proposals.push({
+      id,
+      kind: "agents_md",
+      scope,
+      confidence: "measured",
+      title: `Trim or split bloated rule \`${rule.record.name}\` (${rule.lines} lines, ~${formatTokens(rule.estimatedTokens)} tokens)`,
+      summary: `${ruleTarget} has ${rule.lines} lines (~${formatTokens(rule.estimatedTokens)} tokens); split task-specific instructions into on-demand skills.`,
+      evidence: [
+        `${rule.record.name} (${rule.record.origin}): ${rule.lines} lines (~${formatTokens(rule.estimatedTokens)} tokens)`,
+      ],
+      targetPath: ruleTarget,
+      content: `${content}\n`,
+      impactEstimate: `Saves up to ~${formatTokens(Math.round(rule.estimatedTokens * 0.4))} prompt tokens per turn`,
+      source: "heuristic",
+      autoApply: false,
+      actionHint: "skills improve --agent",
+    })
+  }
+
+  if (audit.parityGaps.length > 0) {
+    const id = "hygiene-harness-parity"
+    const sample = audit.parityGaps.slice(0, 5)
+    const content = [
+      `<!-- mi-improve:${id} -->`,
+      "## Cross-harness parity: consolidate into `~/.agents/`",
+      "",
+      "- Keep shared skills, custom agents, and rules in `~/.agents/` so every active harness loads the same setup:",
+      ...sample.map(
+        (g) => `  - \`${g.slug}\` (${g.kind}) only in ${g.presentHarness} (missing in ${g.missingHarnesses.join(", ")}) -> \`${g.suggestedTarget}\``,
+      ),
+    ].join("\n")
+
+    proposals.push({
+      id,
+      kind: "agents_md",
+      scope,
+      confidence: "measured",
+      title: `Consolidate ${plural(audit.parityGaps.length, "harness-only item")} into \`~/.agents/\``,
+      summary: `${plural(audit.parityGaps.length, "skill, agent, or rule")} exist in only a subset of active harnesses (${audit.activeHarnesses.join(", ")}); move them to canonical \`~/.agents/\` paths.`,
+      evidence: sample.map(
+        (g) => `${g.slug} (${g.kind}) only in ${g.presentHarness}, missing in ${g.missingHarnesses.join(", ")} -> ${g.suggestedTarget}`,
+      ),
+      targetPath: agentsMdTarget,
+      content: `${content}\n`,
+      impactEstimate: `Restores consistent tooling across ${audit.activeHarnesses.length} active harnesses`,
+      source: "heuristic",
+      autoApply: false,
+      actionHint: "skills audit",
+    })
+  }
+
+  const unusedItems = [
+    ...audit.skills.filter((s) => s.status === "unused"),
+    ...audit.agents.filter((a) => a.status === "unused"),
+  ]
+  if (unusedItems.length > 0) {
+    const id = "hygiene-prune-dormant"
+    const sample = unusedItems.slice(0, 5)
+    const content = [
+      `<!-- mi-improve:${id} -->`,
+      "## Dormant skills & agents cleanup",
+      "",
+      `- ${plural(unusedItems.length, "installed skill or agent")} (~${formatTokens(audit.summary.unusedTokens)} tokens) saw 0 uses in ${audit.period}.`,
+      "- Preview safe archival with `skills prune`, or archive to `~/.agents/.archive/` with `skills prune --apply`.",
+    ].join("\n")
+
+    proposals.push({
+      id,
+      kind: "agents_md",
+      scope,
+      confidence: "measured",
+      title: `Archive ${plural(unusedItems.length, "dormant skill or agent")} (~${formatTokens(audit.summary.unusedTokens)} tokens)`,
+      summary: `${plural(unusedItems.length, "skill or custom agent")} had 0 uses in ${audit.period}; run \`skills prune\` to preview archival.`,
+      evidence: [
+        ...sample.map(
+          (u) => `${u.record.slug} (${u.record.kind}, ${u.record.origin}) — 0 uses (~${formatTokens(u.estimatedTokens)} tokens)`,
+        ),
+        "Preview safely with: skills prune",
+      ],
+      targetPath: agentsMdTarget,
+      content: `${content}\n`,
+      impactEstimate: `Reclaims ~${formatTokens(audit.summary.unusedTokens)} tokens of dormant setup context`,
+      source: "heuristic",
+      autoApply: false,
+      actionHint: "skills prune --apply",
+    })
+  }
+
+  return proposals
+}
+
 // ── Stage 2: Synthesis & Investigation Prompts ───────────────────────────────
+
+function formatAuditDossierLines(audit: SetupAuditReport): string[] {
+  const s = audit.summary
+  const hasFindings =
+    s.unusedSkills + s.unusedAgents > 0 ||
+    s.bloatedRules > 0 ||
+    s.parityGaps > 0 ||
+    s.overlaps > 0 ||
+    s.securityIssues > 0 ||
+    s.brokenSymlinks > 0 ||
+    s.driftedCount > 0
+  if (!hasFindings) return []
+
+  const lines = [
+    "## Local setup audit summary",
+    `- Unused: ${s.unusedSkills} skill(s), ${s.unusedAgents} agent(s) (~${formatTokens(s.unusedTokens)} tokens) | Rules: ${s.totalRules} (${s.ruleLines} lines, ${s.bloatedRules} bloated) | Parity gaps: ${s.parityGaps} | Overlaps: ${s.overlaps} | Security: ${s.securityIssues} | Broken symlinks: ${s.brokenSymlinks}${audit.drift ? ` | Drift: ${s.driftedCount}` : ""}`,
+  ]
+  for (const r of audit.rules.bloated.slice(0, 3)) {
+    lines.push(`- Bloated rule: \`${r.record.name}\` (${r.lines} lines, ~${formatTokens(r.estimatedTokens)} tokens)`)
+  }
+  for (const g of audit.parityGaps.slice(0, 3)) {
+    lines.push(`- Parity gap: \`${g.slug}\` (${g.kind}) only in ${g.presentHarness} -> \`${g.suggestedTarget}\``)
+  }
+  if (audit.drift) {
+    for (const d of audit.drift.items.filter((i) => i.status !== "up_to_date").slice(0, 3)) {
+      lines.push(
+        d.status === "better_fork_available" && d.betterFork
+          ? `- Drift: \`${d.slug}\` has lower-friction fork \`${d.betterFork.githubRepo ?? d.betterFork.slug}\` (${Math.round(d.betterFork.steeredRate * 100)}% steer)`
+          : `- Drift: \`${d.slug}\` upstream updated (${d.githubRepo ?? d.catalogItemId})`,
+      )
+    }
+  }
+  return lines
+}
+
+function formatRecommendationsDossierLines(recommendations: ReadonlyArray<PeerRecommendation>): string[] {
+  if (recommendations.length === 0) return []
+  return [
+    `## Peer workflow recommendations (${recommendations.length})`,
+    ...recommendations.slice(0, 5).map(
+      (r) =>
+        `- \`${r.item.slug}\` [${r.item.kind}] (${r.reasonKind}): ${r.reason} — install: \`skills add ${r.item.githubRepo ?? r.item.slug}\``,
+    ),
+  ]
+}
 
 function buildSynthesisPrompt(input: {
   scope: ImproveScope
@@ -1277,11 +1486,15 @@ function buildSynthesisPrompt(input: {
   workflows: ReadonlyArray<SessionWorkflowSummary>
   prComments: ReadonlyArray<PrReviewCommentRecord>
   baselineProposals: ReadonlyArray<ImproveProposal>
+  audit?: SetupAuditReport
+  recommendations?: ReadonlyArray<PeerRecommendation>
 }): string {
   const existingAgents = readSnippet(
     input.scope === "developer" ? path.join(input.homeDir, ".agents/AGENTS.md") : path.join(input.baseDir, "AGENTS.md"),
     2_500,
   )
+  const auditLines = input.audit ? formatAuditDossierLines(input.audit) : []
+  const recLines = input.recommendations ? formatRecommendationsDossierLines(input.recommendations) : []
   const sections = [
     "You are an expert agentic-workflow engineer analyzing real coding-agent telemetry.",
     'Return ONLY a JSON object of the form: { "proposals": [ { "id": "...", "kind": "agents_md|skill|agent|permission|routing", "confidence": "measured|hypothesis", "title": "...", "summary": "...", "evidence": ["..."], "targetPath": "...", "content": "...", "impactEstimate": "..." } ] }',
@@ -1289,6 +1502,8 @@ function buildSynthesisPrompt(input: {
     "",
     `Scope: ${input.scope} | BaseDir: ${input.baseDir} | Sessions: ${input.sessionCount} | Turns: ${input.turnCount}`,
     ...(existingAgents ? ["", "## Existing AGENTS.md", existingAgents] : []),
+    ...(auditLines.length ? ["", ...auditLines] : []),
+    ...(recLines.length ? ["", ...recLines] : []),
     ...(input.failedCommands.length
       ? [
           "",
@@ -1389,14 +1604,25 @@ function validateSynthesizedProposals(
   return out
 }
 
-export function buildInvestigationPrompt(report: ImproveReport, options: { readonly scope?: ImproveScope; readonly directory?: string } = {}): string {
+export interface ImproveInvestigationOptions {
+  readonly scope?: ImproveScope
+  readonly directory?: string
+  readonly audit?: SetupAuditReport | null
+  readonly recommendations?: ReadonlyArray<PeerRecommendation>
+}
+
+export function buildInvestigationPrompt(report: ImproveReport, options: ImproveInvestigationOptions = {}): string {
   const scope = options.scope ?? "project"
+  const auditLines = options.audit ? formatAuditDossierLines(options.audit) : []
+  const recLines = options.recommendations ? formatRecommendationsDossierLines(options.recommendations) : []
   const lines = [
     `Investigate the measured cross-harness workflow friction below and propose or apply clean, high-signal improvements (${scope} scope).`,
     "",
     "## Mined telemetry summary",
     `- Sessions analyzed: ${report.sessionsAnalyzed} | Turns analyzed: ${report.turnsAnalyzed} | Steering/undo signals: ${report.steeringTurnsAnalyzed}${report.prCommentsAnalyzed ? ` | Human PR review comments: ${report.prCommentsAnalyzed}` : ""}`,
     ...(options.directory ? [`- Target directory: \`${options.directory}\``] : []),
+    ...(auditLines.length ? ["", ...auditLines] : []),
+    ...(recLines.length ? ["", ...recLines] : []),
     "",
   ]
   if (report.proposals.length > 0) {
@@ -1419,6 +1645,11 @@ export function buildInvestigationPrompt(report: ImproveReport, options: { reado
 
 // ── Idempotent applying & duplicate filtering ────────────────────────────────
 
+function isAppendableMarkdownProposal(proposal: ImproveProposal, dest: string, existed: boolean): boolean {
+  if (proposal.kind === "agents_md" || path.basename(dest).toUpperCase() === "AGENTS.MD") return true
+  return existed && dest.toLowerCase().endsWith(".md") && proposal.content.includes(`<!-- mi-improve:${proposal.id} -->`)
+}
+
 function resolveDestination(targetPath: string, baseDir: string, homeDir: string): string {
   if (targetPath.startsWith("~/")) return path.resolve(homeDir, targetPath.slice(2))
   const resolvedBase = path.resolve(baseDir)
@@ -1440,7 +1671,7 @@ export function isProposalAlreadyApplied(proposal: ImproveProposal, baseDir?: st
   if (!existsSync(dest)) return false
   try {
     const existing = readFileSync(dest, "utf8")
-    if (proposal.kind === "agents_md" || path.basename(dest).toUpperCase() === "AGENTS.MD") {
+    if (isAppendableMarkdownProposal(proposal, dest, true)) {
       const marker = `<!-- mi-improve:${proposal.id} -->`
       return existing.includes(marker) || existing.includes(proposal.content.trim())
     }
@@ -1492,7 +1723,7 @@ export function applyImproveProposal(
     return { path: dest, action: existed ? "updated" : "created" }
   }
 
-  if (proposal.kind === "agents_md" || path.basename(dest).toUpperCase() === "AGENTS.MD") {
+  if (isAppendableMarkdownProposal(proposal, dest, existed)) {
     const marker = `<!-- mi-improve:${proposal.id} -->`
     const snippet = proposal.content.includes(marker) ? proposal.content.trim() : `${marker}\n${proposal.content.trim()}`
     const existing = existed ? readFileSync(dest, "utf8") : ""

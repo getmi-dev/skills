@@ -4,15 +4,31 @@
 import path from "node:path"
 import { createInterface } from "node:readline"
 import { parseArgs } from "node:util"
-import { discoverLocalSkills, parsePeriod, readImprove, readStats } from "@mi-share/core"
-import type { CatalogItem } from "@mi-share/shared"
+import {
+  auditLocalSetup,
+  checkRemoteDrift,
+  discoverLocalSkills,
+  fetchPeerRecommendations,
+  parsePeriod,
+  readImprove,
+  readStats,
+  weeksFromPeriod,
+  type AuditArtifactEntry,
+  type AuditRuleEntry,
+  type LocalSkillInventory,
+} from "@mi-share/core"
+import { computeDocSimilarity, computeLineDiff, slugify, type CatalogItem, type DiffLine } from "@mi-share/shared"
+import pkg from "../package.json"
 import { loadConfig, resolveServerUrl } from "./config"
 
 export const MCP_PROTOCOL_VERSION = "2024-11-05"
 export const MCP_SERVER_INFO = {
   name: "mi-share",
-  version: "0.1.0",
+  version: pkg.version,
 } as const
+
+const MAX_AUDIT_ITEMS = 30
+const MAX_DIFF_LINE_CHARS = 240
 
 export const MCP_HELP = `mi-share mcp [options]
 
@@ -21,10 +37,13 @@ Start a local zero-dependency MCP server over stdio (JSON-RPC 2.0) exposing Skil
   - improve_mine            Local deterministic workflow improvement proposals via @mi-share/core
   - skills_local_overlaps   Local discovered skills, agents, rules, MCP servers & overlap clusters
   - skills_search           Search the Skills community catalog (with graceful offline handling)
+  - setup_audit             Audit unused skills/agents, rule bloat, parity gaps, security & drift
+  - skills_recommend        Fetch privacy-sanitized peer workflow recommendations (offline-safe)
+  - skills_diff             Line-by-line Myers diff & similarity between local/remote items
 
 Options:
       --project <dir>    Default project directory for local tools (default: cwd)
-      --server <url>     Override Skills server URL for \`skills_search\`
+      --server <url>     Override Skills server URL for remote catalog/recommend/drift tools
   -h, --help             Show this help`
 
 export interface JsonRpcError {
@@ -121,6 +140,63 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
         limit: { type: "integer", minimum: 1, maximum: 50, description: "Max results to return (default: 10)." },
         server: { type: "string", description: "Optional Skills server URL override." },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "setup_audit",
+    description:
+      "Audit local skills, custom agents, and rules for unused items, rule bloat, cross-harness parity gaps, overlaps, security findings, broken symlinks, and optional remote drift.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        period: { type: "string", description: "Usage lookback window such as '30d', '90d', or 'all' (default: '30d')." },
+        graceDays: {
+          type: "integer",
+          minimum: 0,
+          maximum: 365,
+          description: "Grace window in days for recently modified items (default: 14).",
+        },
+        directory: { type: "string", description: "Optional project directory to scan alongside user-level skills." },
+        includeRemoteDrift: {
+          type: "boolean",
+          description: "Check remote upstream/fork drift with graceful offline fallback (default: true).",
+        },
+        server: { type: "string", description: "Optional Skills server URL override for drift checks." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "skills_recommend",
+    description:
+      "Fetch privacy-sanitized peer workflow recommendations matched to local harnesses, bash prefixes, MCP servers, and command failures (with graceful offline fallback).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        period: { type: "string", description: "Usage lookback window such as '7d', '30d', '90d', or 'all' (default: '30d')." },
+        limit: { type: "integer", minimum: 1, maximum: 20, description: "Max recommendations to return (default: 8)." },
+        directory: { type: "string", description: "Optional project directory to scope local stats and inventory." },
+        server: { type: "string", description: "Optional Skills server URL override." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "skills_diff",
+    description:
+      "Compare two local or remote skills, agents, or rules line-by-line (Myers diff + lexical similarity) and return compact diff stats and hunks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        a: { type: "string", description: "Base local slug/name or remote catalog slug/ID." },
+        b: { type: "string", description: "Target local slug/name or remote catalog slug/ID." },
+        remoteA: { type: "boolean", description: "Force resolving `a` from the remote catalog instead of locally." },
+        remoteB: { type: "boolean", description: "Force resolving `b` from the remote catalog instead of locally." },
+        directory: { type: "string", description: "Optional project directory for local discovery." },
+        server: { type: "string", description: "Optional Skills server URL override for remote catalog lookups." },
+      },
+      required: ["a", "b"],
       additionalProperties: false,
     },
   },
@@ -358,6 +434,376 @@ async function callSkillsSearch(args: Record<string, unknown>, ctx: McpContext) 
   }
 }
 
+function stripAuditArtifact(entry: AuditArtifactEntry) {
+  const { content: _content, ...record } = entry.record
+  return {
+    ...record,
+    status: entry.status,
+    uses: entry.uses,
+    sessions: entry.sessions,
+    ...(entry.steered !== undefined ? { steered: entry.steered } : {}),
+    ageDays: entry.ageDays,
+    estimatedTokens: entry.estimatedTokens,
+    lines: entry.lines,
+  }
+}
+
+function stripAuditRule(entry: AuditRuleEntry) {
+  const { content: _content, ...record } = entry.record
+  return {
+    ...record,
+    lines: entry.lines,
+    estimatedTokens: entry.estimatedTokens,
+    bloated: entry.bloated,
+  }
+}
+
+async function callSetupAudit(args: Record<string, unknown>, ctx: McpContext) {
+  const period = typeof args.period === "string" && args.period.trim() ? args.period.trim() : "30d"
+  let since: number | undefined
+  try {
+    since = parsePeriod(period)
+  } catch (error) {
+    return toolResult({ error: error instanceof Error ? error.message : String(error) }, true)
+  }
+  const rawGrace = typeof args.graceDays === "number" && Number.isFinite(args.graceDays) ? Math.floor(args.graceDays) : 14
+  const graceDays = Math.max(0, Math.min(365, rawGrace))
+  const hasDirArg = typeof args.directory === "string" && args.directory.trim().length > 0
+  const directory = hasDirArg ? path.resolve(ctx.cwd ?? process.cwd(), (args.directory as string).trim()) : ctx.cwd ?? process.cwd()
+  const includeRemoteDrift = args.includeRemoteDrift !== false
+
+  const inventory = discoverLocalSkills({
+    directory,
+    ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}),
+  })
+  const stats = readStats({
+    ...(since !== undefined ? { since } : {}),
+    ...(hasDirArg ? { directory } : {}),
+    ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}),
+    checkDiffKept: false,
+  })
+
+  let drift = null
+  if (includeRemoteDrift) {
+    const cfg = loadConfig(ctx.homeDir)
+    const server = resolveServerUrl(
+      cfg,
+      typeof args.server === "string" && args.server.trim() ? args.server.trim() : ctx.server,
+    )
+    drift = await checkRemoteDrift(inventory, {
+      server,
+      ...(ctx.fetchFn ? { fetchFn: ctx.fetchFn } : {}),
+    })
+  }
+
+  const report = auditLocalSetup({
+    directory,
+    ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}),
+    period,
+    graceDays,
+    stats,
+    inventory,
+    drift,
+  })
+
+  const allArtifacts = [...report.skills, ...report.agents]
+  return toolResult({
+    period: report.period,
+    graceDays: report.graceDays,
+    directory,
+    activeHarnesses: report.activeHarnesses,
+    summary: report.summary,
+    active: allArtifacts.filter((a) => a.status === "active").slice(0, MAX_AUDIT_ITEMS).map(stripAuditArtifact),
+    recent: allArtifacts.filter((a) => a.status === "recent").slice(0, MAX_AUDIT_ITEMS).map(stripAuditArtifact),
+    unused: allArtifacts.filter((a) => a.status === "unused").slice(0, MAX_AUDIT_ITEMS).map(stripAuditArtifact),
+    rules: {
+      totalLines: report.rules.totalLines,
+      totalTokens: report.rules.totalTokens,
+      items: report.rules.items.slice(0, MAX_AUDIT_ITEMS).map(stripAuditRule),
+    },
+    parityGaps: report.parityGaps.slice(0, MAX_AUDIT_ITEMS),
+    overlaps: report.overlaps.slice(0, MAX_AUDIT_ITEMS),
+    securityIssues: report.securityIssues.slice(0, MAX_AUDIT_ITEMS),
+    brokenSymlinks: report.brokenSymlinks.slice(0, MAX_AUDIT_ITEMS),
+    drift: report.drift ? { ...report.drift, items: report.drift.items.slice(0, MAX_AUDIT_ITEMS) } : null,
+  })
+}
+
+async function callSkillsRecommend(args: Record<string, unknown>, ctx: McpContext) {
+  const period = typeof args.period === "string" && args.period.trim() ? args.period.trim() : "30d"
+  let since: number | undefined
+  try {
+    since = parsePeriod(period)
+  } catch (error) {
+    return toolResult({ error: error instanceof Error ? error.message : String(error) }, true)
+  }
+  const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.floor(args.limit) : 8
+  const limit = Math.max(1, Math.min(20, rawLimit))
+  const hasDirArg = typeof args.directory === "string" && args.directory.trim().length > 0
+  const directory = hasDirArg ? path.resolve(ctx.cwd ?? process.cwd(), (args.directory as string).trim()) : ctx.cwd ?? process.cwd()
+  const cfg = loadConfig(ctx.homeDir)
+  const server = resolveServerUrl(
+    cfg,
+    typeof args.server === "string" && args.server.trim() ? args.server.trim() : ctx.server,
+  )
+
+  const stats = readStats({
+    ...(since !== undefined ? { since } : {}),
+    ...(hasDirArg ? { directory } : {}),
+    ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}),
+    checkDiffKept: false,
+  })
+  const inventory = discoverLocalSkills({
+    directory,
+    ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}),
+  })
+
+  const weeks = weeksFromPeriod(since, stats.until, { maxWeeks: 12, defaultWeeks: 12 })
+  const res = await fetchPeerRecommendations(stats, inventory, {
+    server,
+    weeks,
+    limit,
+    ...(ctx.fetchFn ? { fetchFn: ctx.fetchFn } : {}),
+  })
+
+  return toolResult({
+    ok: res.ok,
+    offline: Boolean(res.offline),
+    ...(res.error ? { error: res.error } : {}),
+    server,
+    period,
+    weeks: res.data.weeks,
+    peerPoolSize: res.data.peerPoolSize,
+    signals: res.request,
+    items: res.data.items,
+  })
+}
+
+interface ResolvedDiffDoc {
+  readonly source: "local" | "remote"
+  readonly id: string
+  readonly slug: string
+  readonly name: string
+  readonly kind: string
+  readonly description: string
+  readonly tags: ReadonlyArray<string>
+  readonly content: string
+  readonly filePath?: string
+  readonly githubRepo?: string | null
+  readonly githubUrl?: string | null
+}
+
+function findLocalDiffDoc(ref: string, inventory: LocalSkillInventory): ResolvedDiffDoc | null {
+  const norm = slugify(ref)
+  const all = [...inventory.skills, ...inventory.agents, ...inventory.rules]
+  const match =
+    inventory.bySlug.get(ref) ??
+    inventory.agentsBySlug.get(ref) ??
+    inventory.rulesBySlug.get(ref) ??
+    inventory.bySlug.get(norm) ??
+    inventory.agentsBySlug.get(norm) ??
+    inventory.rulesBySlug.get(norm) ??
+    all.find((r) => r.slug.toLowerCase() === ref.toLowerCase() || r.name.toLowerCase() === ref.toLowerCase())
+  if (!match) return null
+  return {
+    source: "local",
+    id: match.id,
+    slug: match.slug,
+    name: match.name,
+    kind: match.kind,
+    description: match.description,
+    tags: match.tags,
+    content: match.content,
+    filePath: match.filePath,
+    ...(match.githubRepo ? { githubRepo: match.githubRepo } : {}),
+  }
+}
+
+async function resolveDiffDoc(
+  ref: string,
+  inventory: LocalSkillInventory,
+  server: string,
+  fetchFn: typeof fetch,
+  mode: "auto" | "local" | "remote" = "auto",
+): Promise<{ readonly ok: true; readonly doc: ResolvedDiffDoc } | { readonly ok: false; readonly offline: boolean; readonly error: string }> {
+  if (mode !== "remote") {
+    const local = findLocalDiffDoc(ref, inventory)
+    if (local) return { ok: true, doc: local }
+    if (mode === "local") {
+      return { ok: false, offline: false, error: `"${ref}" not found locally.` }
+    }
+  }
+
+  const url = `${server}/api/v1/catalog/${encodeURIComponent(ref)}`
+  try {
+    const res = await fetchFn(url, {
+      headers: { accept: "application/json" },
+      ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? { signal: AbortSignal.timeout(8_000) }
+        : {}),
+    })
+    if (!res.ok) {
+      return {
+        ok: false,
+        offline: res.status >= 500,
+        error: `"${ref}" not found ${mode === "remote" ? "in catalog" : "locally or in catalog"} at ${server} (HTTP ${res.status}).`,
+      }
+    }
+    const body = (await res.json()) as { item?: CatalogItem } | CatalogItem
+    const item = "item" in body && body.item ? body.item : (body as CatalogItem)
+    if (!item || typeof item.content !== "string") {
+      return { ok: false, offline: false, error: `Catalog response for "${ref}" did not include content.` }
+    }
+    return {
+      ok: true,
+      doc: {
+        source: "remote",
+        id: item.id,
+        slug: item.slug,
+        name: item.name,
+        kind: item.kind,
+        description: item.description ?? "",
+        tags: item.tags ?? [],
+        content: item.content,
+        githubRepo: item.githubRepo,
+        githubUrl: item.githubUrl,
+      },
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      offline: true,
+      error: `"${ref}" could not be fetched from ${server}: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+}
+
+interface CompactDiffHunk {
+  readonly oldStart: number
+  readonly newStart: number
+  readonly lines: ReadonlyArray<string>
+}
+
+function buildCompactDiffHunks(
+  diff: ReadonlyArray<DiffLine>,
+  contextRadius = 3,
+  maxLines = 120,
+): { readonly hunks: CompactDiffHunk[]; readonly truncated: boolean } {
+  const changeIndices: number[] = []
+  for (let i = 0; i < diff.length; i++) {
+    if (diff[i]!.type !== "context") changeIndices.push(i)
+  }
+  if (changeIndices.length === 0) return { hunks: [], truncated: false }
+
+  const ranges: Array<[number, number]> = []
+  for (const idx of changeIndices) {
+    const start = Math.max(0, idx - contextRadius)
+    const end = Math.min(diff.length - 1, idx + contextRadius)
+    const prev = ranges.at(-1)
+    if (prev && start <= prev[1] + 1) {
+      prev[1] = Math.max(prev[1], end)
+    } else {
+      ranges.push([start, end])
+    }
+  }
+
+  const hunks: CompactDiffHunk[] = []
+  let emitted = 0
+  let truncated = false
+  for (const [start, end] of ranges) {
+    if (emitted >= maxLines) {
+      truncated = true
+      break
+    }
+    const slice = diff.slice(start, end + 1)
+    const firstOld = slice.find((l) => l.oldLine !== null)?.oldLine ?? 1
+    const firstNew = slice.find((l) => l.newLine !== null)?.newLine ?? 1
+    const lines: string[] = []
+    for (const line of slice) {
+      if (emitted >= maxLines) {
+        truncated = true
+        break
+      }
+      const prefix = line.type === "add" ? "+" : line.type === "remove" ? "-" : " "
+      const text = line.text.length > MAX_DIFF_LINE_CHARS ? `${line.text.slice(0, MAX_DIFF_LINE_CHARS - 1)}…` : line.text
+      lines.push(`${prefix} ${text}`)
+      emitted++
+    }
+    hunks.push({ oldStart: firstOld, newStart: firstNew, lines })
+  }
+  return { hunks, truncated }
+}
+
+async function callSkillsDiff(args: Record<string, unknown>, ctx: McpContext) {
+  const refA = typeof args.a === "string" ? args.a.trim() : ""
+  const refB = typeof args.b === "string" ? args.b.trim() : ""
+  if (!refA || !refB) {
+    return toolResult({ ok: false, error: "Both `a` and `b` slugs or IDs are required." }, true)
+  }
+
+  const directory =
+    typeof args.directory === "string" && args.directory.trim()
+      ? path.resolve(ctx.cwd ?? process.cwd(), args.directory.trim())
+      : ctx.cwd ?? process.cwd()
+  const cfg = loadConfig(ctx.homeDir)
+  const server = resolveServerUrl(
+    cfg,
+    typeof args.server === "string" && args.server.trim() ? args.server.trim() : ctx.server,
+  )
+  const fetchFn = ctx.fetchFn ?? fetch
+
+  const inventory = discoverLocalSkills({
+    directory,
+    ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}),
+  })
+
+  const explicitRemoteA = args.remoteA === true
+  const explicitRemoteB = args.remoteB === true
+  const sameSlug = slugify(refA) === slugify(refB) || refA.toLowerCase() === refB.toLowerCase()
+  const modeA = explicitRemoteA ? "remote" : sameSlug && !explicitRemoteB ? "local" : "auto"
+  const modeB = explicitRemoteB || (sameSlug && !explicitRemoteA) ? "remote" : "auto"
+
+  const [resA, resB] = await Promise.all([
+    resolveDiffDoc(refA, inventory, server, fetchFn, modeA),
+    resolveDiffDoc(refB, inventory, server, fetchFn, modeB),
+  ])
+  if (!resA.ok) {
+    return toolResult({ ok: false, offline: resA.offline, error: resA.error, a: refA, b: refB }, true)
+  }
+  if (!resB.ok) {
+    return toolResult({ ok: false, offline: resB.offline, error: resB.error, a: refA, b: refB }, true)
+  }
+
+  const diff = computeLineDiff(resA.doc.content, resB.doc.content)
+  const similarity = computeDocSimilarity(resA.doc, resB.doc)
+  let addedLines = 0
+  let removedLines = 0
+  let contextLines = 0
+  for (const line of diff) {
+    if (line.type === "add") addedLines++
+    else if (line.type === "remove") removedLines++
+    else contextLines++
+  }
+  const { hunks, truncated } = buildCompactDiffHunks(diff)
+  const stripDoc = ({ content: _content, ...meta }: ResolvedDiffDoc) => meta
+
+  return toolResult({
+    ok: true,
+    a: stripDoc(resA.doc),
+    b: stripDoc(resB.doc),
+    similarity,
+    stats: {
+      addedLines,
+      removedLines,
+      contextLines,
+      totalChanges: addedLines + removedLines,
+      identical: addedLines === 0 && removedLines === 0,
+    },
+    hunks,
+    truncated,
+  })
+}
+
 export async function handleMcpMessage(raw: unknown, ctx: McpContext = {}): Promise<JsonRpcResponse | null> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return jsonRpcError(null, -32600, "Invalid Request: expected JSON-RPC 2.0 object.")
@@ -377,11 +823,8 @@ export async function handleMcpMessage(raw: unknown, ctx: McpContext = {}): Prom
       ? (req.params as Record<string, unknown>)
       : {}
 
-  // JSON-RPC notifications (no id, or notifications/*) receive no response
-  if (method === "notifications/initialized" || method === "notifications/cancelled") {
-    return null
-  }
-  if (!hasId && method.startsWith("notifications/")) {
+  // JSON-RPC notifications (lacking id, or notifications/*) receive no response
+  if (!hasId || method === "notifications/initialized" || method === "notifications/cancelled") {
     return null
   }
 
@@ -415,22 +858,31 @@ export async function handleMcpMessage(raw: unknown, ctx: McpContext = {}): Prom
           ? (params.arguments as Record<string, unknown>)
           : {}
 
-      switch (toolName) {
-        case "stats_summary":
-          return jsonRpcResult(id, await callStatsSummary(toolArgs, ctx))
-        case "improve_mine":
-          return jsonRpcResult(id, await callImproveMine(toolArgs, ctx))
-        case "skills_local_overlaps":
-          return jsonRpcResult(id, callSkillsLocalOverlaps(toolArgs, ctx))
-        case "skills_search":
-          return jsonRpcResult(id, await callSkillsSearch(toolArgs, ctx))
-        default:
-          return jsonRpcError(id, -32602, `Unknown tool: ${toolName || "(missing)"}`)
+      try {
+        switch (toolName) {
+          case "stats_summary":
+            return jsonRpcResult(id, await callStatsSummary(toolArgs, ctx))
+          case "improve_mine":
+            return jsonRpcResult(id, await callImproveMine(toolArgs, ctx))
+          case "skills_local_overlaps":
+            return jsonRpcResult(id, callSkillsLocalOverlaps(toolArgs, ctx))
+          case "skills_search":
+            return jsonRpcResult(id, await callSkillsSearch(toolArgs, ctx))
+          case "setup_audit":
+            return jsonRpcResult(id, await callSetupAudit(toolArgs, ctx))
+          case "skills_recommend":
+            return jsonRpcResult(id, await callSkillsRecommend(toolArgs, ctx))
+          case "skills_diff":
+            return jsonRpcResult(id, await callSkillsDiff(toolArgs, ctx))
+          default:
+            return jsonRpcError(id, -32602, `Unknown tool: ${toolName || "(missing)"}`)
+        }
+      } catch (error) {
+        return jsonRpcError(id, -32603, error instanceof Error ? error.message : String(error))
       }
     }
 
     default: {
-      if (!hasId) return null
       return jsonRpcError(id, -32601, `Method not found: ${method}`)
     }
   }

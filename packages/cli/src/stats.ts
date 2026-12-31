@@ -13,6 +13,7 @@ import {
   formatStatsTab,
   formatUploadPreview,
   parsePeriod,
+  weeksFromPeriod,
   type BenchmarkComparison,
   type BenchmarkFormat,
   type StatsFormat,
@@ -62,6 +63,7 @@ export interface CliFetchOptions {
   readonly fetchFn?: BenchmarkFetchFn
   readonly homeDir?: string
   readonly currentVersion?: string
+  readonly nowMs?: number
 }
 
 export async function fetchCommunityBenchmarks(
@@ -100,12 +102,6 @@ export async function fetchCommunityBenchmarks(
       message: `Could not reach community benchmarks at ${cleanServer} (${reason}). Showing local results only — you appear offline or the server is unreachable (retry later or pass --server <url>).`,
     }
   }
-}
-
-function weeksFromSince(since: number | undefined, until: number): number {
-  if (since === undefined) return 4
-  const days = Math.max(1, (until - since) / 86_400_000)
-  return Math.max(1, Math.min(52, Math.round(days / 7) || 1))
 }
 
 export async function runStats(argv: string[], cwd = process.cwd(), options: CliFetchOptions = {}): Promise<number> {
@@ -203,7 +199,7 @@ export async function runStats(argv: string[], cwd = process.cwd(), options: Cli
   if (values.compare) {
     const cfg = loadConfig(options.homeDir)
     const server = resolveServerUrl(cfg, values.server)
-    const weeks = weeksFromSince(since, stats.until)
+    const weeks = weeksFromPeriod(since, stats.until)
     const benchStep = progress.start("Fetching community benchmarks", shortServerLabel(server))
     const fetched = await fetchCommunityBenchmarks(server, weeks, options.fetchFn ?? fetch)
     if (fetched.ok) {

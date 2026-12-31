@@ -1299,6 +1299,18 @@ function buildInsights(stats: Stats, denied: Tally): string[] {
 export type StatsFormat = "text" | "md"
 export type StatsTab = "overview" | "tools" | "agents" | "quality"
 
+export function weeksFromPeriod(
+  since: number | undefined,
+  until: number,
+  options: { readonly maxWeeks?: number; readonly defaultWeeks?: number } = {},
+): number {
+  const maxWeeks = options.maxWeeks ?? 52
+  const defaultWeeks = options.defaultWeeks ?? 4
+  if (since === undefined) return Math.min(maxWeeks, defaultWeeks)
+  const days = Math.max(1, (until - since) / DAY)
+  return Math.max(1, Math.min(maxWeeks, Math.round(days / 7) || 1))
+}
+
 export function parsePeriod(period: string, now = Date.now()): number | undefined {
   if (period === "all") return undefined
   const match = /^(\d+)([dw])$/.exec(period)
