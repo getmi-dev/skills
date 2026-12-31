@@ -8,10 +8,14 @@ import {
   collectAllHarnesses,
   computeStats,
   discoverLocalSkills,
+  evaluateJournalImpact,
   formatAuditReport,
+  formatJournalImpact,
   parseGraceDays,
   parsePeriod,
   pruneLocalSetup,
+  readStats,
+  recordSetupChange,
   removeLocalArtifact,
   type AuditFormat,
   type LocalSkillInventory,
@@ -92,6 +96,7 @@ export interface RunPruneOptions {
 export interface RunRemoveOptions {
   readonly homeDir?: string
   readonly nowMs?: number
+  readonly statsOverride?: Stats
   readonly inventoryOverride?: LocalSkillInventory
   readonly commandName?: string
 }
@@ -299,14 +304,20 @@ export async function runAudit(
     drift,
   })
 
+  const recentImpact = evaluateJournalImpact(stats, { homeDir, now: nowMs })
+
   progress.finish()
 
   if (format === "json") {
-    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)
+    const output = recentImpact.length > 0 ? { ...report, recentImpact } : report
+    process.stdout.write(`${JSON.stringify(output, null, 2)}\n`)
     return 0
   }
 
   process.stdout.write(formatAuditReport(report, format as AuditFormat))
+  if (recentImpact.length > 0) {
+    process.stdout.write(`\n${formatJournalImpact(recentImpact, format as AuditFormat)}`)
+  }
   return 0
 }
 
@@ -381,6 +392,33 @@ export async function runPrune(
     force: values.force,
     now: nowMs,
   })
+
+  if (result.applied && (result.items.length > 0 || result.brokenLinks.length > 0)) {
+    try {
+      const slugs = result.items.map((i) => i.slug)
+      const target =
+        slugs.length > 0 ? slugs.slice(0, 5).join(", ") : `${result.brokenLinks.length} broken symlink(s)`
+      const actionLabel = result.mode === "delete" ? "Deleted" : "Archived"
+      const parts: string[] = []
+      if (result.items.length > 0) {
+        parts.push(`${actionLabel} ${result.items.length} unused item${result.items.length === 1 ? "" : "s"}`)
+      }
+      if (result.brokenLinks.length > 0) {
+        parts.push(
+          `removed ${result.brokenLinks.length} broken symlink${result.brokenLinks.length === 1 ? "" : "s"}`,
+        )
+      }
+      recordSetupChange(
+        {
+          action: "prune",
+          target,
+          summary: parts.join(", "),
+          stats,
+        },
+        { homeDir, now: nowMs },
+      )
+    } catch {}
+  }
 
   progress.finish()
 
@@ -472,17 +510,42 @@ export async function runRemove(
     return 2
   }
 
+  const homeDir = options.homeDir ?? os.homedir()
+  const nowMs = options.nowMs ?? Date.now()
   const scope = values.global ? "global" : values.project ? "project" : "all"
   const result = removeLocalArtifact(slug, {
     directory: scope === "global" ? undefined : cwd,
-    homeDir: options.homeDir ?? os.homedir(),
+    homeDir,
     scope,
     dryRun: values["dry-run"],
     deletePermanently: values.delete,
     force: values.force,
-    now: options.nowMs,
+    now: nowMs,
     inventory: options.inventoryOverride,
   })
+
+  if (!values["dry-run"] && result.removed.length > 0) {
+    try {
+      const removeStats =
+        options.statsOverride ??
+        readStats({
+          since: parsePeriod("7d", nowMs),
+          now: nowMs,
+          homeDir,
+          checkDiffKept: false,
+        })
+      const actionLabel = result.mode === "delete" ? "Deleted" : "Archived"
+      recordSetupChange(
+        {
+          action: "remove",
+          target: slug,
+          summary: `${actionLabel} ${result.removed.map((r) => `${r.slug} (${r.kind})`).join(", ")}`,
+          stats: removeStats,
+        },
+        { homeDir, now: nowMs },
+      )
+    } catch {}
+  }
 
   if (format === "json") {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)

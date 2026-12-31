@@ -93,7 +93,7 @@ describe("skills audit / prune / remove CLI", () => {
       runRemove(["alpha-skill", "--project", "--json"], cwd, { homeDir: home, nowMs: TEST_NOW_MS }),
     )
     const uninstalled = await captureStdout(() =>
-      runCli(["uninstall", "beta-skill", "--project", "--delete", "--json"], cwd),
+      runCli(["uninstall", "beta-skill", "--project", "--delete", "--json"], cwd, { homeDir: home }),
     )
 
     expect({

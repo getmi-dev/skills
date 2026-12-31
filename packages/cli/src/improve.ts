@@ -12,11 +12,14 @@ import {
   compareStatsToBenchmarks,
   computeStats,
   discoverLocalSkills,
+  evaluateJournalImpact,
   fetchPeerRecommendations,
   formatBenchmarkComparison,
   formatImproveReport,
+  formatJournalImpact,
   launchInteractiveAgent,
   parsePeriod,
+  recordSetupChange,
   weeksFromPeriod,
   type BenchmarkComparison,
   type BenchmarkFormat,
@@ -277,8 +280,33 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
     const applied = applicable.map((p) => ({
       id: p.id,
       kind: p.kind,
+      title: p.title,
+      targetPath: p.targetPath,
       ...applyImproveProposal(p, baseDir, { ...(options.homeDir ? { homeDir: options.homeDir } : {}) }),
     }))
+    const changed = applied.filter((item) => item.action === "created" || item.action === "updated")
+    if (changed.length > 0) {
+      try {
+        const targets = [...new Set(changed.map((c) => c.targetPath))]
+        recordSetupChange(
+          {
+            action: "improve_apply",
+            target: targets.slice(0, 3).join(", "),
+            summary:
+              changed.length === 1
+                ? `${changed[0]!.id}: ${changed[0]!.title}`
+                : `Applied ${changed.length} proposals: ${changed.map((c) => c.id).slice(0, 5).join(", ")}`,
+            stats,
+          },
+          {
+            ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+            now: nowMs,
+          },
+        )
+      } catch {}
+    }
+
+    const appliedOutput = applied.map(({ id, kind, path: destPath, action }) => ({ id, kind, path: destPath, action }))
     const skippedAdvisory = advisory.map((p) => ({
       id: p.id,
       kind: p.kind,
@@ -288,7 +316,7 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
 
     if (values.format === "json") {
       process.stdout.write(
-        `${JSON.stringify({ applied, ...(skippedAdvisory.length > 0 ? { skippedAdvisory } : {}) }, null, 2)}\n`,
+        `${JSON.stringify({ applied: appliedOutput, ...(skippedAdvisory.length > 0 ? { skippedAdvisory } : {}) }, null, 2)}\n`,
       )
       return 0
     }
@@ -301,10 +329,10 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
       return 0
     }
 
-    if (applied.length === 0 && skippedAdvisory.length === 0) {
+    if (appliedOutput.length === 0 && skippedAdvisory.length === 0) {
       process.stdout.write("No proposals to apply.\n")
     } else {
-      for (const item of applied) {
+      for (const item of appliedOutput) {
         process.stdout.write(`${item.action.padEnd(9)} ${item.id} -> ${item.path}\n`)
       }
       if (skippedAdvisory.length > 0) {
@@ -319,19 +347,31 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
     return 0
   }
 
+  const recentImpact = evaluateJournalImpact(stats, {
+    ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+    now: nowMs,
+  })
+
   if (values.format === "json") {
-    const output = values.compare
-      ? {
-          ...report,
-          benchmarks: comparison,
-          ...(benchmarkError ? { benchmarkError } : {}),
-        }
-      : report
+    const output = {
+      ...report,
+      ...(values.compare
+        ? {
+            benchmarks: comparison,
+            ...(benchmarkError ? { benchmarkError } : {}),
+          }
+        : {}),
+      ...(recentImpact.length > 0 ? { recentImpact } : {}),
+    }
     process.stdout.write(`${JSON.stringify(output, null, 2)}\n`)
     return 0
   }
 
   process.stdout.write(formatImproveReport(report, values.format as ImproveFormat))
+
+  if (recentImpact.length > 0) {
+    process.stdout.write(`\n${formatJournalImpact(recentImpact, values.format as ImproveFormat)}`)
+  }
 
   if (comparison) {
     process.stdout.write(`\n${formatBenchmarkComparison(comparison, values.format as BenchmarkFormat)}`)
