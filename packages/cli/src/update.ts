@@ -1,16 +1,16 @@
-// Opt-in CLI self-update & version check (`mi-share update`).
+// Opt-in CLI self-update & version check (`skills update`).
 import { spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
-import type { CliVersionMetaResponse } from "@mi-share/shared"
+import type { CliVersionMetaResponse } from "@skills/shared"
 import pkg from "../package.json"
-import { defaultAutoUpdateConfig, loadConfig, resolveServerUrl, saveConfig, type MiShareConfig } from "./config"
+import { defaultAutoUpdateConfig, loadConfig, resolveServerUrl, saveConfig, type SkillsConfig } from "./config"
 import { createProgressTracker, shortServerLabel } from "./progress"
 
-export const UPDATE_HELP = `mi-share update [options]
-mi-share update auto <on|off|status> [--interval-hours <n>]
+export const UPDATE_HELP = `skills update [options]
+skills update auto <on|off|status> [--interval-hours <n>]
 
 Opt-in CLI version checks and self-update helpers. Disabled by default.
 
@@ -133,7 +133,7 @@ function defaultWhich(bin: string): string | null {
 
 /**
  * Detects whether this CLI is running from a local git monorepo / dev checkout
- * so `mi-share update --apply` never clobbers a developer's working copy.
+ * so `skills update --apply` never clobbers a developer's working copy.
  */
 export function detectLocalDevCheckout(startDir?: string): boolean {
   const baseDir = startDir ?? path.dirname(fileURLToPath(import.meta.url))
@@ -160,18 +160,18 @@ export function resolveUpgradeCommand(whichFn: UpdateWhichFn = defaultWhich): {
   if (whichFn("bun")) {
     return {
       cmd: "bun",
-      args: ["add", "-g", "@mi-share/cli@latest"],
-      display: "bun add -g @mi-share/cli@latest",
+      args: ["add", "-g", "@getmi/skills@latest"],
+      display: "bun add -g @getmi/skills@latest",
     }
   }
   return {
     cmd: "npm",
-    args: ["install", "-g", "@mi-share/cli@latest"],
-    display: "npm install -g @mi-share/cli@latest",
+    args: ["install", "-g", "@getmi/skills@latest"],
+    display: "npm install -g @getmi/skills@latest",
   }
 }
 
-export function isAutoUpdateCheckDue(cfg: MiShareConfig, nowMs = Date.now()): boolean {
+export function isAutoUpdateCheckDue(cfg: SkillsConfig, nowMs = Date.now()): boolean {
   const autoUpdate = cfg.autoUpdate
   if (!autoUpdate?.enabled) return false
   if (!autoUpdate.lastCheckedAt) return true
@@ -218,7 +218,7 @@ export async function fetchCliVersionMeta(
         releaseUrl:
           typeof data.releaseUrl === "string" && data.releaseUrl.trim()
             ? data.releaseUrl.trim()
-            : `${cleanServer}/releases`,
+            : "https://github.com/getmi-dev/skills/releases",
       },
     }
   } catch (error) {
@@ -313,8 +313,8 @@ export async function runUpdate(argv: string[], options: UpdateOptions = {}): Pr
     values = parsed.values
     positionals = parsed.positionals
   } catch (error) {
-    stderr(`mi-share update: ${error instanceof Error ? error.message : String(error)}\n`)
-    stderr("Run `mi-share update --help` for usage.\n")
+    stderr(`skills update: ${error instanceof Error ? error.message : String(error)}\n`)
+    stderr("Run `skills update --help` for usage.\n")
     return 2
   }
 
@@ -325,7 +325,7 @@ export async function runUpdate(argv: string[], options: UpdateOptions = {}): Pr
 
   const sub = positionals[0]
 
-  // ── `mi-share update auto on|off|status` ──────────────────────────────────
+  // ── `skills update auto on|off|status` ──────────────────────────────────
   if (sub === "auto") {
     const action = positionals[1] ?? "status"
     const cfg = loadConfig(options.homeDir)
@@ -337,7 +337,7 @@ export async function runUpdate(argv: string[], options: UpdateOptions = {}): Pr
       if (values["interval-hours"] !== undefined) {
         const parsedHours = Number(values["interval-hours"])
         if (!Number.isInteger(parsedHours) || parsedHours < 1 || parsedHours > 720) {
-          stderr("mi-share update auto on: --interval-hours must be an integer between 1 and 720.\n")
+          stderr("skills update auto on: --interval-hours must be an integer between 1 and 720.\n")
           return 2
         }
         intervalHours = parsedHours
@@ -369,8 +369,8 @@ export async function runUpdate(argv: string[], options: UpdateOptions = {}): Pr
         stdout(`${JSON.stringify(payload, null, 2)}\n`)
         return 0
       }
-      stdout("mi-share update auto status\n")
-      stdout(`  Enabled:        ${prev.enabled ? "yes" : "no (opt-in; run \`mi-share update auto on\`)"}\n`)
+      stdout("skills update auto status\n")
+      stdout(`  Enabled:        ${prev.enabled ? "yes" : "no (opt-in; run \`skills update auto on\`)"}\n`)
       stdout(`  Check interval: every ${prev.checkIntervalHours}h\n`)
       stdout(`  Current CLI:    v${currentVersion}\n`)
       stdout(`  Latest cached:  ${prev.latestVersion ? `v${prev.latestVersion}${updateAvailable ? " (update available)" : " (up to date)"}` : "never checked"}\n`)
@@ -378,15 +378,15 @@ export async function runUpdate(argv: string[], options: UpdateOptions = {}): Pr
       return 0
     }
 
-    stderr(`mi-share update auto: unknown action "${action}" (use on, off, or status).\n`)
+    stderr(`skills update auto: unknown action "${action}" (use on, off, or status).\n`)
     return 2
   }
 
-  // ── `mi-share update --apply [--dry-run]` ─────────────────────────────────
+  // ── `skills update --apply [--dry-run]` ─────────────────────────────────
   if (values.apply || sub === "apply") {
     const isDev = options.isDevCheckout ?? detectLocalDevCheckout(options.cliModuleDir)
     if (isDev) {
-      stdout("Detected local mi-share dev checkout — skipping global package upgrade so your working tree is untouched.\n")
+      stdout("Detected local skills dev checkout — skipping global package upgrade so your working tree is untouched.\n")
       stdout("To update your dev repo manually, run:\n  git pull && bun install\n")
       return 0
     }
@@ -401,7 +401,7 @@ export async function runUpdate(argv: string[], options: UpdateOptions = {}): Pr
     const exec = options.execFn ?? defaultExec
     const res = exec(upgrade.cmd, upgrade.args)
     if (!res.ok) {
-      stderr(`mi-share update --apply failed (exit ${res.code}): ${res.stderr.trim() || "unknown error"}\n`)
+      stderr(`skills update --apply failed (exit ${res.code}): ${res.stderr.trim() || "unknown error"}\n`)
       return 1
     }
     if (res.stdout.trim()) stdout(`${res.stdout.trim()}\n`)
@@ -409,7 +409,7 @@ export async function runUpdate(argv: string[], options: UpdateOptions = {}): Pr
     return 0
   }
 
-  // ── `mi-share update --check [--server <url>]` ────────────────────────────
+  // ── `skills update --check [--server <url>]` ────────────────────────────
   if (values.check || sub === "check") {
     const cfg = loadConfig(options.homeDir)
     const server = resolveServerUrl(cfg, values.server)
@@ -429,7 +429,7 @@ export async function runUpdate(argv: string[], options: UpdateOptions = {}): Pr
       if (values.json) {
         stdout(`${JSON.stringify(result, null, 2)}\n`)
       } else {
-        stderr(`mi-share update: ${result.message}\n`)
+        stderr(`skills update: ${result.message}\n`)
       }
       return 1
     }
@@ -453,15 +453,15 @@ export async function runUpdate(argv: string[], options: UpdateOptions = {}): Pr
         stdout(`Warning: v${result.currentVersion} is below the minimum supported version (v${result.minSupportedVersion}).\n`)
       }
       stdout(`Release notes: ${result.releaseUrl}\n`)
-      stdout("Upgrade with:  mi-share update --apply\n")
+      stdout("Upgrade with:  skills update --apply\n")
     } else {
-      stdout(`mi-share v${result.currentVersion} is up to date (latest: v${result.latestVersion}).\n`)
+      stdout(`skills v${result.currentVersion} is up to date (latest: v${result.latestVersion}).\n`)
     }
     return 0
   }
 
   if (sub) {
-    stderr(`mi-share update: unknown subcommand "${sub}". Run \`mi-share update --help\`.\n`)
+    stderr(`skills update: unknown subcommand "${sub}". Run \`skills update --help\`.\n`)
     return 2
   }
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { scanIngestPayload, type PublicStatsUploadPayload } from "@mi-share/shared"
+import { scanIngestPayload, type PublicStatsUploadPayload } from "@skills/shared"
 import {
   computeCanonicalPayloadHash,
   generateDeviceKeyPair,

@@ -1,5 +1,5 @@
 // Auto-detects already-installed harness CLIs (claude, codex, opencode, pi, copilot, cursor-agent, agy, mi)
-// so `mi-share improve --ai` and `--agent` work standalone without requiring API keys or mi-code.
+// so `skills improve --ai` and `--agent` work standalone without requiring API keys or mi-code.
 import { spawn, spawnSync } from "node:child_process"
 
 export interface DetectedHarnessCli {

@@ -8,13 +8,13 @@ import {
   verifyRollupAttestation,
   type BackfillBatchUploadPayload,
   type PublicStatsUploadPayload,
-} from "@mi-share/shared"
+} from "@skills/shared"
 import { configDir, deviceKeyPath, loadConfig, saveAuth, saveConfig } from "../src/config"
 import { runShare, runStatus } from "../src/share"
 
 const tempDirs: string[] = []
 function makeTempHome(): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "mi-share-cli-share-"))
+  const dir = mkdtempSync(path.join(os.tmpdir(), "skills-cli-share-"))
   tempDirs.push(dir)
   return dir
 }
@@ -23,7 +23,7 @@ afterEach(() => {
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true })
 })
 
-describe("mi-share CLI deviceId & --device-label", () => {
+describe("skills CLI deviceId & --device-label", () => {
   test("loadConfig auto-generates and persists an opaque hex deviceId (never hostname or username)", () => {
     const home = makeTempHome()
     const cfg1 = loadConfig(home)

@@ -29,7 +29,7 @@ import {
   type DriftRadarResponse,
   type SecurityStatus,
   type SkillSecurityFinding,
-} from "@mi-share/shared"
+} from "@skills/shared"
 import {
   ancestorDirs,
   discoverLocalSkills,

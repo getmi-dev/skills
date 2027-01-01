@@ -2,14 +2,14 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { generateDeviceId, generateDeviceKeyPair, generateLocalSeed, type DeviceKeyPair } from "@mi-share/core"
+import { generateDeviceId, generateDeviceKeyPair, generateLocalSeed, type DeviceKeyPair } from "@skills/core"
 import {
   ATTESTATION_BASE64URL_PUBKEY_REGEX,
   ATTESTATION_KEY_ID_REGEX,
   isValidDeviceId,
   isValidMachineLabel,
   SHA256_HEX_REGEX,
-} from "@mi-share/shared"
+} from "@skills/shared"
 
 export type AutoSyncInterval = "daily" | "weekly"
 export type AutoSyncMode = "anonymous" | "attributed"
@@ -63,7 +63,7 @@ export interface NotificationsConfig {
   readonly lastNotifiedAt?: Readonly<Record<string, string>>
 }
 
-export interface MiShareConfig {
+export interface SkillsConfig {
   readonly server: string
   readonly defaultMode: "attributed" | "anonymous"
   readonly hideCost: boolean
@@ -77,7 +77,7 @@ export interface MiShareConfig {
   readonly notifications?: NotificationsConfig
 }
 
-export interface MiShareAuth {
+export interface SkillsAuth {
   readonly handle?: string
   readonly accessToken?: string
 }
@@ -212,19 +212,19 @@ function sanitizeNotifications(raw: unknown): NotificationsConfig | undefined {
 export const DEFAULT_SERVER_URL = "https://skills.getmi.dev"
 
 export function resolveEnvServer(): string | undefined {
-  const raw = process.env.MI_SKILLS_SERVER ?? process.env.MI_HUB_SERVER ?? process.env.MI_SHARE_SERVER
+  const raw = process.env.SKILLS_SERVER ?? process.env.MI_SKILLS_SERVER ?? process.env.MI_HUB_SERVER
   const trimmed = raw?.trim()
   return trimmed ? trimmed.replace(/\/$/, "") : undefined
 }
 
-export function resolveServerUrl(cfg: Pick<MiShareConfig, "server">, override?: string): string {
+export function resolveServerUrl(cfg: Pick<SkillsConfig, "server">, override?: string): string {
   return (override?.trim() || resolveEnvServer() || cfg.server || DEFAULT_SERVER_URL).replace(/\/$/, "")
 }
 
-export function loadConfig(homeDir = os.homedir()): MiShareConfig {
+export function loadConfig(homeDir = os.homedir()): SkillsConfig {
   const dir = configDir(homeDir)
   const file = path.join(dir, "config.json")
-  const defaults: MiShareConfig = {
+  const defaults: SkillsConfig = {
     server: DEFAULT_SERVER_URL,
     defaultMode: "anonymous",
     hideCost: false,
@@ -239,7 +239,7 @@ export function loadConfig(homeDir = os.homedir()): MiShareConfig {
     return defaults
   }
   try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<MiShareConfig>
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<SkillsConfig>
     const hasValidSeed = typeof parsed.localSeed === "string" && parsed.localSeed.length >= 16
     const hasValidDevice = typeof parsed.deviceId === "string" && isValidDeviceId(parsed.deviceId)
     const machineLabel =
@@ -253,7 +253,7 @@ export function loadConfig(homeDir = os.homedir()): MiShareConfig {
     const autoSync = sanitizeAutoSync(parsed.autoSync)
     const autoUpdate = sanitizeAutoUpdate(parsed.autoUpdate)
     const notifications = sanitizeNotifications(parsed.notifications)
-    const resolved: MiShareConfig = {
+    const resolved: SkillsConfig = {
       server: typeof parsed.server === "string" && parsed.server ? parsed.server : defaults.server,
       defaultMode: parsed.defaultMode === "attributed" ? "attributed" : "anonymous",
       hideCost: Boolean(parsed.hideCost),
@@ -280,17 +280,17 @@ export function loadConfig(homeDir = os.homedir()): MiShareConfig {
   }
 }
 
-export function saveConfig(config: MiShareConfig, homeDir = os.homedir()): void {
+export function saveConfig(config: SkillsConfig, homeDir = os.homedir()): void {
   const dir = configDir(homeDir)
   mkdirSync(dir, { recursive: true })
   writeFileSync(path.join(dir, "config.json"), `${JSON.stringify(config, null, 2)}\n`, "utf8")
 }
 
-export function loadAuth(homeDir = os.homedir()): MiShareAuth {
+export function loadAuth(homeDir = os.homedir()): SkillsAuth {
   const file = path.join(configDir(homeDir), "auth.json")
   if (!existsSync(file)) return {}
   try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<MiShareAuth>
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<SkillsAuth>
     return {
       ...(typeof parsed.handle === "string" ? { handle: parsed.handle } : {}),
       ...(typeof parsed.accessToken === "string" ? { accessToken: parsed.accessToken } : {}),
@@ -302,10 +302,10 @@ export function loadAuth(homeDir = os.homedir()): MiShareAuth {
 
 export function resolveAuthToken(homeDir = os.homedir()): string | undefined {
   const auth = loadAuth(homeDir)
-  return auth.accessToken ?? process.env.MI_SKILLS_API_KEY ?? process.env.MI_HUB_API_KEY ?? undefined
+  return auth.accessToken ?? process.env.SKILLS_API_KEY ?? process.env.MI_SKILLS_API_KEY ?? process.env.MI_HUB_API_KEY ?? undefined
 }
 
-export function saveAuth(auth: MiShareAuth, homeDir = os.homedir()): void {
+export function saveAuth(auth: SkillsAuth, homeDir = os.homedir()): void {
   const dir = configDir(homeDir)
   mkdirSync(dir, { recursive: true })
   const file = path.join(dir, "auth.json")

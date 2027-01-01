@@ -1,4 +1,4 @@
-// Zero-dependency local MCP server over stdio JSON-RPC 2.0 (`mi-share mcp`).
+// Zero-dependency local MCP server over stdio JSON-RPC 2.0 (`skills mcp`).
 // Exposes local cross-harness stats, deterministic improvement mining, local skill overlaps,
 // and offline-resilient community catalog search to any MCP-compatible editor or agent.
 import path from "node:path"
@@ -16,25 +16,25 @@ import {
   type AuditArtifactEntry,
   type AuditRuleEntry,
   type LocalSkillInventory,
-} from "@mi-share/core"
-import { computeDocSimilarity, computeLineDiff, slugify, type CatalogItem, type DiffLine } from "@mi-share/shared"
+} from "@skills/core"
+import { computeDocSimilarity, computeLineDiff, slugify, type CatalogItem, type DiffLine } from "@skills/shared"
 import pkg from "../package.json"
 import { loadConfig, resolveServerUrl } from "./config"
 
 export const MCP_PROTOCOL_VERSION = "2024-11-05"
 export const MCP_SERVER_INFO = {
-  name: "mi-share",
+  name: "skills",
   version: pkg.version,
 } as const
 
 const MAX_AUDIT_ITEMS = 30
 const MAX_DIFF_LINE_CHARS = 240
 
-export const MCP_HELP = `mi-share mcp [options]
+export const MCP_HELP = `skills mcp [options]
 
 Start a local zero-dependency MCP server over stdio (JSON-RPC 2.0) exposing Skills tools:
-  - stats_summary           Local cross-harness analytics summary via @mi-share/core
-  - improve_mine            Local deterministic workflow improvement proposals via @mi-share/core
+  - stats_summary           Local cross-harness analytics summary via @skills/core
+  - improve_mine            Local deterministic workflow improvement proposals via @skills/core
   - skills_local_overlaps   Local discovered skills, agents, rules, MCP servers & overlap clusters
   - skills_search           Search the Skills community catalog (with graceful offline handling)
   - setup_audit             Audit unused skills/agents, rule bloat, parity gaps, security & drift
@@ -76,7 +76,7 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
   {
     name: "stats_summary",
     description:
-      "Compute local cross-harness agentic coding stats (sessions, turns, tokens, cost, cache hit rate, quality, tools, skills) via @mi-share/core.",
+      "Compute local cross-harness agentic coding stats (sessions, turns, tokens, cost, cache hit rate, quality, tools, skills) via @skills/core.",
     inputSchema: {
       type: "object",
       properties: {
@@ -418,8 +418,8 @@ async function callSkillsSearch(args: Record<string, unknown>, ctx: McpContext) 
         invocations: item.invocations,
         uniqueUsers: item.uniqueUsers,
         steeredRate: item.steeredRate,
-        undoRate: item.undoRate,
-        diffKeptRate: item.diffKeptRate,
+        ...(typeof item.undoRate === "number" && Number.isFinite(item.undoRate) ? { undoRate: item.undoRate } : {}),
+        diffKeptRate: item.diffKeptRate ?? null,
       })),
     })
   } catch (error) {
@@ -906,8 +906,8 @@ export async function runMcp(argv: string[], cwd = process.cwd(), options: McpCo
     })
     values = parsed.values as typeof values
   } catch (error) {
-    console.error(`mi-share mcp: ${error instanceof Error ? error.message : String(error)}`)
-    console.error("Run `mi-share mcp --help` for usage.")
+    console.error(`skills mcp: ${error instanceof Error ? error.message : String(error)}`)
+    console.error("Run `skills mcp --help` for usage.")
     return 2
   }
 

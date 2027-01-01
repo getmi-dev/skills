@@ -1,5 +1,5 @@
 {
-  "name": "@mi-share/core",
+  "name": "@skills/core",
   "version": "0.3.0",
   "type": "module",
   "exports": {
@@ -14,7 +14,7 @@
     "./harness-cli": "./src/harness-cli.ts"
   },
   "dependencies": {
-    "@mi-share/shared": "workspace:*",
+    "@skills/shared": "workspace:*",
     "ini": "^7.0.0"
   },
   "devDependencies": {

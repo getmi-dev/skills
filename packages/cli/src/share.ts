@@ -14,14 +14,14 @@ import {
   signRollupPayload,
   startOfIsoWeekUtc,
   type WeeklyBackfillEntry,
-} from "@mi-share/core"
+} from "@skills/core"
 import {
   isValidMachineLabel,
   scanIngestPayload,
   validateStatsInvariants,
   type BackfillBatchUploadPayload,
   type PublicStatsUploadPayload,
-} from "@mi-share/shared"
+} from "@skills/shared"
 import pkg from "../package.json"
 import {
   configDir,

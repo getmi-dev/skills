@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import type { LocalSkillInventory, Stats } from "@mi-share/core"
-import type { PublicStatsUploadPayload } from "@mi-share/shared"
+import type { LocalSkillInventory, Stats } from "@skills/core"
+import type { PublicStatsUploadPayload } from "@skills/shared"
 import {
   CRON_MARKER_START,
   generateCronBlock,
@@ -12,6 +12,7 @@ import {
   generateSystemdTimer,
   launchdPlistPath,
   removeCronBlock,
+  resolveSkillsExecPath,
   runAuto,
   SYSTEMD_TIMER_NAME,
   systemdUnitPaths,
@@ -32,7 +33,7 @@ import { compareSemver, isNewerVersion, parseSemver, runUpdate } from "../src/up
 
 const tempDirs: string[] = []
 function makeTempHome(): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "mi-share-auto-test-"))
+  const dir = mkdtempSync(path.join(os.tmpdir(), "skills-auto-test-"))
   tempDirs.push(dir)
   return dir
 }
@@ -138,7 +139,7 @@ describe("config opt-in defaults", () => {
   })
 })
 
-describe("semver & mi-share update", () => {
+describe("semver & skills update", () => {
   test("semver parser and comparator handle stable, v-prefix, and prerelease versions", () => {
     expect(parseSemver("v1.2.3-beta.1+build42")).toEqual({
       major: 1,
@@ -179,7 +180,7 @@ describe("semver & mi-share update", () => {
           JSON.stringify({
             cliVersion: "0.3.0",
             minSupportedVersion: "0.2.0",
-            releaseUrl: "https://github.com/getmi-dev/mi-share/releases/tag/v0.3.0",
+            releaseUrl: "https://github.com/getmi-dev/skills/releases/tag/v0.3.0",
           }),
           { status: 200 },
         )
@@ -265,7 +266,7 @@ describe("semver & mi-share update", () => {
       },
     })
     expect(devCode).toBe(0)
-    expect(out).toContain("local mi-share dev checkout")
+    expect(out).toContain("local skills dev checkout")
     expect(calls).toHaveLength(0)
 
     // Non-dev --dry-run prints command without executing
@@ -283,7 +284,7 @@ describe("semver & mi-share update", () => {
       },
     })
     expect(dryCode).toBe(0)
-    expect(out).toContain("[dry-run] Would run: bun add -g @mi-share/cli@latest")
+    expect(out).toContain("[dry-run] Would run: bun add -g @getmi/skills@latest")
     expect(calls).toHaveLength(0)
 
     // Non-dev real apply runs mocked execFn
@@ -301,11 +302,11 @@ describe("semver & mi-share update", () => {
       },
     })
     expect(applyCode).toBe(0)
-    expect(calls).toEqual([{ cmd: "npm", args: ["install", "-g", "@mi-share/cli@latest"] }])
+    expect(calls).toEqual([{ cmd: "npm", args: ["install", "-g", "@getmi/skills@latest"] }])
   })
 })
 
-describe("mi-share notify & stats offline banner", () => {
+describe("skills notify & stats offline banner", () => {
   test("OSC 9 sanitizes control sequences and desktop senders invoke platform commands via mocked exec", () => {
     expect(sanitizeOsc9Text("Hello \x1b[31mred\x1b[0m\nworld\x07!")).toBe("Hello red world!")
     expect(formatOsc9Sequence("Skills: Update\nReady")).toBe("\x1b]9;Skills: Update Ready\x07")
@@ -328,7 +329,7 @@ describe("mi-share notify & stats offline banner", () => {
     )
     expect(termOut).toContain("Skills notices:")
     expect(termOut).toContain("\x1b]9;Skills: v0.2.0 available\x07")
-    expect(linuxCalls).toEqual([{ cmd: "notify-send", args: ["--app-name=mi-share", "Skills", "v0.2.0 available"] }])
+    expect(linuxCalls).toEqual([{ cmd: "notify-send", args: ["--app-name=skills", "Skills", "v0.2.0 available"] }])
 
     const macCalls: Array<{ cmd: string; args: ReadonlyArray<string> }> = []
     dispatchNotifications(
@@ -471,19 +472,25 @@ describe("mi-share notify & stats offline banner", () => {
     desktopCalls.length = 0
     expect(await runNotify(["test"], baseOpts)).toBe(0)
     expect(desktopCalls).toHaveLength(1)
-    expect(out).toContain("Test notification from mi-share CLI.")
+    expect(out).toContain("Test notification from skills CLI.")
 
-    // shell-hook generates snippets for bash, zsh, fish and rejects unknown
+    // shell-hook generates snippets for bash, zsh, fish preferring mi-skills with skills fallback
     expect(generateShellHook("bash")).toContain("PROMPT_COMMAND")
+    expect(generateShellHook("bash")).toContain("mi-skills notify check")
+    expect(generateShellHook("bash")).toContain("skills notify check")
     expect(generateShellHook("zsh")).toContain("add-zsh-hook precmd")
+    expect(generateShellHook("zsh")).toContain("mi-skills notify check")
+    expect(generateShellHook("zsh")).toContain("skills notify check")
     expect(generateShellHook("fish")).toContain("--on-event fish_prompt")
+    expect(generateShellHook("fish")).toContain("mi-skills notify check")
+    expect(generateShellHook("fish")).toContain("skills notify check")
     out = ""
     expect(await runNotify(["shell-hook", "--shell", "zsh"], baseOpts)).toBe(0)
-    expect(out).toContain("_mi_share_notify_hook")
+    expect(out).toContain("_skills_notify_hook")
     expect(await runNotify(["shell-hook", "--shell", "powershell"], baseOpts)).toBe(2)
   })
 
-  test("mi-share stats appends cached offline notices when notifications.enabled is true without network calls", async () => {
+  test("skills stats appends cached offline notices when notifications.enabled is true without network calls", async () => {
     const home = makeTempHome()
     const cfg = loadConfig(home)
     saveConfig(
@@ -547,32 +554,58 @@ describe("mi-share notify & stats offline banner", () => {
   })
 })
 
-describe("mi-share auto (systemd, launchd, cron & quiet cycle)", () => {
+describe("skills auto (systemd, launchd, cron & quiet cycle)", () => {
   test("pure unit generators produce valid systemd, launchd, and cron artifacts", () => {
-    const svc = generateSystemdService({ execPath: "/usr/local/bin/mi-share" })
+    const svc = generateSystemdService({ execPath: "/usr/local/bin/skills" })
     expect(svc).toContain("Type=oneshot")
-    expect(svc).toContain("ExecStart=/usr/local/bin/mi-share auto run")
+    expect(svc).toContain("ExecStart=/usr/local/bin/skills auto run")
 
     expect(generateSystemdTimer("daily")).toContain("OnCalendar=daily")
     expect(generateSystemdTimer("weekly")).toContain("OnCalendar=weekly")
 
-    const plistDaily = generateLaunchdPlist({ execPath: "/opt/bin/mi-share", interval: "daily", homeDir: "/tmp/h" })
+    const plistDaily = generateLaunchdPlist({ execPath: "/opt/bin/skills", interval: "daily", homeDir: "/tmp/h" })
     expect(plistDaily).toContain("<string>dev.getmi.mi-share.sync</string>")
-    expect(plistDaily).toContain("<string>/opt/bin/mi-share</string>")
+    expect(plistDaily).toContain("<string>/opt/bin/skills</string>")
     expect(plistDaily).not.toContain("<key>Weekday</key>")
 
-    const plistWeekly = generateLaunchdPlist({ execPath: "/opt/bin/mi-share", interval: "weekly", homeDir: "/tmp/h" })
+    const plistWeekly = generateLaunchdPlist({ execPath: "/opt/bin/skills", interval: "weekly", homeDir: "/tmp/h" })
     expect(plistWeekly).toContain("<key>Weekday</key>")
 
-    const cronBlock = generateCronBlock({ execPath: "/usr/local/bin/mi-share", interval: "weekly" })
+    const cronBlock = generateCronBlock({ execPath: "/usr/local/bin/skills", interval: "weekly" })
     expect(cronBlock).toContain(CRON_MARKER_START)
-    expect(cronBlock).toContain("15 9 * * 1 /usr/local/bin/mi-share auto run")
+    expect(cronBlock).toContain("15 9 * * 1 /usr/local/bin/skills auto run")
 
     const existing = "0 2 * * * /usr/bin/backup\n"
     const merged = upsertCronBlock(existing, cronBlock)
     expect(merged).toContain("/usr/bin/backup")
     expect(merged).toContain(CRON_MARKER_START)
     expect(removeCronBlock(merged)).toBe("0 2 * * * /usr/bin/backup\n")
+  })
+
+  test("resolveSkillsExecPath prefers mi-skills and verifies skills binary before scheduling it", () => {
+    // Prefers unambiguous mi-skills binary when both exist
+    expect(
+      resolveSkillsExecPath(
+        (bin) => (bin === "mi-skills" ? "/usr/local/bin/mi-skills" : "/usr/local/bin/skills"),
+        () => ({ ok: true, code: 0, stdout: "", stderr: "" }),
+      ),
+    ).toBe("/usr/local/bin/mi-skills")
+
+    // Uses skills when mi-skills is absent and `skills auto --help` succeeds
+    expect(
+      resolveSkillsExecPath(
+        (bin) => (bin === "skills" ? "/opt/homebrew/bin/skills" : null),
+        (cmd, args) => ({ ok: cmd === "/opt/homebrew/bin/skills" && args[0] === "auto", code: 0, stdout: "", stderr: "" }),
+      ),
+    ).toBe("/opt/homebrew/bin/skills")
+
+    // Refuses to schedule an unrelated `skills` binary (e.g. Vercel's skills) when `skills auto --help` fails
+    expect(
+      resolveSkillsExecPath(
+        (bin) => (bin === "skills" ? "/usr/local/bin/skills" : null),
+        () => ({ ok: false, code: 1, stdout: "", stderr: "unknown command: auto" }),
+      ),
+    ).toBe("mi-skills")
   })
 
   test("Linux systemd auto on/status/off writes only inside temp home and falls back to cron if systemctl unavailable", async () => {
@@ -585,7 +618,7 @@ describe("mi-share auto (systemd, launchd, cron & quiet cycle)", () => {
     const dryCode = await runAuto(["on", "--weekly", "--anonymous", "--dry-run"], {
       homeDir: home,
       platform: "linux",
-      execPath: "/usr/local/bin/mi-share",
+      execPath: "/usr/local/bin/skills",
       whichFn: (bin) => (bin === "systemctl" ? "/usr/bin/systemctl" : null),
       execFn: (cmd, args) => {
         commands.push({ cmd, args })
@@ -605,7 +638,7 @@ describe("mi-share auto (systemd, launchd, cron & quiet cycle)", () => {
     const onCode = await runAuto(["on", "--weekly", "--anonymous"], {
       homeDir: home,
       platform: "linux",
-      execPath: "/usr/local/bin/mi-share",
+      execPath: "/usr/local/bin/skills",
       whichFn: (bin) => (bin === "systemctl" ? "/usr/bin/systemctl" : null),
       execFn: (cmd, args) => {
         commands.push({ cmd, args })
@@ -662,7 +695,7 @@ describe("mi-share auto (systemd, launchd, cron & quiet cycle)", () => {
     const fallbackCode = await runAuto(["on", "--daily"], {
       homeDir: home,
       platform: "linux",
-      execPath: "/usr/local/bin/mi-share",
+      execPath: "/usr/local/bin/skills",
       whichFn: () => null,
       writeStdout: (c) => {
         out += c
@@ -682,7 +715,7 @@ describe("mi-share auto (systemd, launchd, cron & quiet cycle)", () => {
     const onCode = await runAuto(["on", "--daily", "--anonymous"], {
       homeDir: home,
       platform: "darwin",
-      execPath: "/opt/homebrew/bin/mi-share",
+      execPath: "/opt/homebrew/bin/skills",
       execFn: (cmd, args) => {
         commands.push({ cmd, args })
         return { ok: true, code: 0, stdout: "", stderr: "" }
@@ -724,7 +757,7 @@ describe("mi-share auto (systemd, launchd, cron & quiet cycle)", () => {
 
     const onCode = await runAuto(["on", "--weekly", "--backend", "cron"], {
       homeDir: home,
-      execPath: "/usr/local/bin/mi-share",
+      execPath: "/usr/local/bin/skills",
       whichFn: (bin) => (bin === "crontab" ? "/usr/bin/crontab" : null),
       execFn,
       writeStdout: () => {},
@@ -732,7 +765,7 @@ describe("mi-share auto (systemd, launchd, cron & quiet cycle)", () => {
     expect(onCode).toBe(0)
     expect(crontabState).toContain("/usr/local/bin/other-job")
     expect(crontabState).toContain(CRON_MARKER_START)
-    expect(crontabState).toContain("15 9 * * 1 /usr/local/bin/mi-share auto run")
+    expect(crontabState).toContain("15 9 * * 1 /usr/local/bin/skills auto run")
 
     const offCode = await runAuto(["off", "--backend", "cron"], {
       homeDir: home,
@@ -848,9 +881,9 @@ describe("mi-share auto (systemd, launchd, cron & quiet cycle)", () => {
       expect(await runCli(["auto", "--help"])).toBe(0)
       expect(await runCli(["update", "--help"])).toBe(0)
       expect(await runCli(["notify", "--help"])).toBe(0)
-      expect(out).toContain("mi-share auto")
-      expect(out).toContain("mi-share update")
-      expect(out).toContain("mi-share notify")
+      expect(out).toContain("skills auto")
+      expect(out).toContain("skills update")
+      expect(out).toContain("skills notify")
     } finally {
       process.stdout.write = origWrite
     }

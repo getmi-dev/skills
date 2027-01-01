@@ -1,4 +1,4 @@
-// Standalone, harness-agnostic workflow improvement engine (`mi-share improve`).
+// Standalone, harness-agnostic workflow improvement engine (`skills improve`).
 // Stage 1: Fast deterministic mining across all installed harness logs (plus optional `gh` merged PR reviews)
 // covering 7 analyzers: permissions, failed commands + recovery, rereads/loops, steering/corrections,
 // repeated workflows, model routing, and human PR review comments.
@@ -6,7 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { duration, formatTokens, normalizeCommand, sanitizeCommandPrefix, slugify, type PeerRecommendation } from "@mi-share/shared"
+import { duration, formatTokens, normalizeCommand, sanitizeCommandPrefix, slugify, type PeerRecommendation } from "@skills/shared"
 import { auditLocalSetup, type SetupAuditReport } from "./audit"
 import { collectAllHarnesses } from "./collectors/index"
 import { runOneShotSynthesis } from "./harness-cli"

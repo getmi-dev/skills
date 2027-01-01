@@ -1,4 +1,4 @@
-// Scoped Personal API Key management (`mi-share keys create|list|revoke`).
+// Scoped Personal API Key management (`skills keys create|list|revoke`).
 import { parseArgs } from "node:util"
 import {
   API_KEY_SCOPES,
@@ -6,10 +6,10 @@ import {
   type ApiKeyScope,
   type ApiKeySummary,
   type CreateApiKeyResponse,
-} from "@mi-share/shared"
+} from "@skills/shared"
 import { loadAuth, loadConfig, resolveServerUrl } from "./config"
 
-export const KEYS_HELP = `mi-share keys <subcommand> [options]
+export const KEYS_HELP = `skills keys <subcommand> [options]
 
 Manage scoped personal API keys (\`mish_...\`) for Skills custom app integrations.
 
@@ -73,8 +73,8 @@ export async function runKeys(argv: string[], options: KeysCliOptions = {}): Pro
     values = parsed.values as typeof values
     positionals = parsed.positionals
   } catch (error) {
-    console.error(`mi-share keys: ${error instanceof Error ? error.message : String(error)}`)
-    console.error("Run `mi-share keys --help` for usage.")
+    console.error(`skills keys: ${error instanceof Error ? error.message : String(error)}`)
+    console.error("Run `skills keys --help` for usage.")
     return 2
   }
 
@@ -84,19 +84,19 @@ export async function runKeys(argv: string[], options: KeysCliOptions = {}): Pro
   }
 
   if (values.format !== "text" && values.format !== "json") {
-    console.error(`mi-share keys: unknown format "${values.format}" (use text or json).`)
+    console.error(`skills keys: unknown format "${values.format}" (use text or json).`)
     return 2
   }
 
   const sub = positionals[0]!
   const cfg = loadConfig(options.homeDir)
   const auth = loadAuth(options.homeDir)
-  const token = auth.accessToken ?? process.env.MI_SKILLS_API_KEY ?? process.env.MI_HUB_API_KEY
+  const token = auth.accessToken ?? process.env.SKILLS_API_KEY ?? process.env.MI_SKILLS_API_KEY ?? process.env.MI_HUB_API_KEY
   const server = resolveServerUrl(cfg, values.server)
   const fetchFn = options.fetchFn ?? fetch
 
   if (!token) {
-    console.error("mi-share keys: authentication required. Run `mi-share login` first (or set MI_SKILLS_API_KEY).")
+    console.error("skills keys: authentication required. Run `skills login` first (or set MI_SKILLS_API_KEY).")
     return 1
   }
 
@@ -108,12 +108,12 @@ export async function runKeys(argv: string[], options: KeysCliOptions = {}): Pro
   if (sub === "create") {
     const name = values.name?.trim()
     if (!name) {
-      console.error("mi-share keys create: `--name <name>` is required.")
+      console.error("skills keys create: `--name <name>` is required.")
       return 2
     }
     const parsedScopes = parseScopeList(values.scopes)
     if (!parsedScopes.ok) {
-      console.error(`mi-share keys create: ${parsedScopes.error}`)
+      console.error(`skills keys create: ${parsedScopes.error}`)
       return 2
     }
 
@@ -128,7 +128,7 @@ export async function runKeys(argv: string[], options: KeysCliOptions = {}): Pro
       })
       const data = (await res.json()) as CreateApiKeyResponse | { error?: string }
       if (!res.ok || !("ok" in data)) {
-        console.error(`mi-share keys create: ${"error" in data && data.error ? data.error : `HTTP ${res.status}`}`)
+        console.error(`skills keys create: ${"error" in data && data.error ? data.error : `HTTP ${res.status}`}`)
         return 1
       }
       if (values.format === "json") {
@@ -140,7 +140,7 @@ export async function runKeys(argv: string[], options: KeysCliOptions = {}): Pro
       console.log(`Key (save now — shown once): ${data.key}`)
       return 0
     } catch (error) {
-      console.error(`mi-share keys create: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
+      console.error(`skills keys create: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
       return 1
     }
   }
@@ -150,7 +150,7 @@ export async function runKeys(argv: string[], options: KeysCliOptions = {}): Pro
       const res = await fetchFn(`${server}/api/v1/keys`, { headers })
       const data = (await res.json()) as { keys?: ApiKeySummary[]; error?: string }
       if (!res.ok || !Array.isArray(data.keys)) {
-        console.error(`mi-share keys list: ${data.error || `HTTP ${res.status}`}`)
+        console.error(`skills keys list: ${data.error || `HTTP ${res.status}`}`)
         return 1
       }
       if (values.format === "json") {
@@ -158,7 +158,7 @@ export async function runKeys(argv: string[], options: KeysCliOptions = {}): Pro
         return 0
       }
       if (data.keys.length === 0) {
-        console.log("No personal API keys found. Create one with `mi-share keys create --name <name>`.")
+        console.log("No personal API keys found. Create one with `skills keys create --name <name>`.")
         return 0
       }
       console.log(`Personal API keys (${data.keys.length}):\n`)
@@ -171,7 +171,7 @@ export async function runKeys(argv: string[], options: KeysCliOptions = {}): Pro
       }
       return 0
     } catch (error) {
-      console.error(`mi-share keys list: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
+      console.error(`skills keys list: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
       return 1
     }
   }
@@ -179,7 +179,7 @@ export async function runKeys(argv: string[], options: KeysCliOptions = {}): Pro
   if (sub === "revoke") {
     const id = positionals[1]?.trim()
     if (!id) {
-      console.error("mi-share keys revoke: provide a key ID (`mi-share keys revoke <id>`).")
+      console.error("skills keys revoke: provide a key ID (`skills keys revoke <id>`).")
       return 2
     }
     try {
@@ -189,7 +189,7 @@ export async function runKeys(argv: string[], options: KeysCliOptions = {}): Pro
       })
       const data = (await res.json()) as { ok?: boolean; id?: string; revokedAt?: string; error?: string }
       if (!res.ok) {
-        console.error(`mi-share keys revoke: ${data.error || `HTTP ${res.status}`}`)
+        console.error(`skills keys revoke: ${data.error || `HTTP ${res.status}`}`)
         return 1
       }
       if (values.format === "json") {
@@ -199,11 +199,11 @@ export async function runKeys(argv: string[], options: KeysCliOptions = {}): Pro
       console.log(`Revoked API key ${data.id ?? id}${data.revokedAt ? ` at ${data.revokedAt}` : ""}.`)
       return 0
     } catch (error) {
-      console.error(`mi-share keys revoke: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
+      console.error(`skills keys revoke: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
       return 1
     }
   }
 
-  console.error(`mi-share keys: unknown subcommand "${sub}". Run \`mi-share keys --help\`.`)
+  console.error(`skills keys: unknown subcommand "${sub}". Run \`skills keys --help\`.`)
   return 2
 }

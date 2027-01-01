@@ -1,4 +1,4 @@
-// Shared Worker-safe wire types for mi-share CLI, core, and community web platform.
+// Shared Worker-safe wire types for skills CLI, core, and community web platform.
 // Keeps visibility & sourceType clean so private teams/orgs can layer onto the same model later.
 
 export type CatalogItemKind = "skill" | "agent" | "plugin" | "tool" | "rule" | "permission" | "mcp"
@@ -195,7 +195,7 @@ export interface TrustStatusResponse {
 }
 
 /**
- * Strictly sanitized weekly stats payload uploaded by `mi-share share`.
+ * Strictly sanitized weekly stats payload uploaded by `skills share`.
  * Contains ZERO prompts, source code, file paths, repo names, emails, or secrets.
  */
 export interface PublicStatsUploadPayload {
@@ -324,8 +324,8 @@ export interface CatalogItem {
   readonly uniqueUsers: number
   readonly steered: number
   readonly steeredRate: number
-  readonly undone: number
-  readonly undoRate: number
+  readonly undone?: number
+  readonly undoRate?: number | null
   readonly diffKeptRate: number | null
   readonly stars: number
   readonly forks: number
@@ -654,7 +654,7 @@ export interface CommunitySkillBenchmark {
   readonly invocations: number
   readonly uniqueUsers: number
   readonly steeredRate: number
-  readonly undoRate: number
+  readonly undoRate?: number | null
   readonly diffKeptRate: number | null
 }
 
@@ -670,7 +670,7 @@ export interface CommunityBenchmarksResponse {
     readonly cacheHitRate: PercentileDistribution | null
     readonly diffKeptRate: PercentileDistribution | null
     readonly steeredRate: PercentileDistribution | null
-    readonly undoRate: PercentileDistribution | null
+    readonly undoRate?: PercentileDistribution | null
     readonly turnsPerWeek: PercentileDistribution | null
   }
   readonly harnesses: ReadonlyArray<HarnessBenchmark>
@@ -811,7 +811,7 @@ export interface TelemetryTotals {
   readonly invocations: number
   readonly uniqueBuilders: number
   readonly steeredRate: number
-  readonly undoRate: number
+  readonly undoRate?: number | null
   readonly diffKeptRate: number | null
 }
 
@@ -820,7 +820,7 @@ export interface TelemetryWeekPoint {
   readonly invocations: number
   readonly uniqueBuilders: number
   readonly steeredRate: number
-  readonly undoRate: number
+  readonly undoRate?: number | null
   readonly diffKeptRate: number | null
   readonly byHarness: Readonly<Record<string, number>>
 }
@@ -831,7 +831,7 @@ export interface TelemetryHarnessBreakdown {
   readonly sharePct: number
   readonly uniqueBuilders: number
   readonly steeredRate: number
-  readonly undoRate: number
+  readonly undoRate?: number | null
   readonly diffKeptRate: number | null
 }
 
@@ -846,11 +846,11 @@ export interface SkillForkComparison {
   readonly invocations: number
   readonly uniqueBuilders: number
   readonly steeredRate: number
-  readonly undoRate: number
+  readonly undoRate?: number | null
   readonly diffKeptRate: number | null
   readonly deltas: {
     readonly steeredRateDelta: number
-    readonly undoRateDelta: number
+    readonly undoRateDelta?: number | null
     readonly diffKeptRateDelta: number | null
   }
   readonly summary: string
@@ -876,7 +876,7 @@ export interface AuthorSkillTelemetrySummary {
   readonly invocations: number
   readonly uniqueBuilders: number
   readonly steeredRate: number
-  readonly undoRate: number
+  readonly undoRate?: number | null
   readonly diffKeptRate: number | null
   readonly topHarness: string | null
   readonly weeklyDeltaPct: number | null

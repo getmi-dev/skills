@@ -1,4 +1,4 @@
-// Local-first community benchmark comparison (`mi-share stats --compare` & `mi-share improve --compare`).
+// Local-first community benchmark comparison (`skills stats --compare` & `skills improve --compare`).
 // Compares local Stats + LocalSkillInventory against GET /api/v1/benchmarks entirely on-device
 // without sending any prompts, paths, or secrets.
 import os from "node:os"
@@ -16,7 +16,7 @@ import {
   type PercentileDistribution,
   type SimilarityDoc,
   type SkillUpgradeSuggestion,
-} from "@mi-share/shared"
+} from "@skills/shared"
 import { portablePath, type ImproveProposal, type ImproveScope } from "./improve"
 import { formatInstallCommand } from "./recommend"
 import type { LocalSkillInventory, LocalSkillRecord } from "./skills"
@@ -45,6 +45,19 @@ function round3(n: number): number {
 
 function pctStr(rate: number): string {
   return `${Math.round(rate * 100)}%`
+}
+
+function finiteRate(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null
+}
+
+function formatSkillTelemetrySummary(skill: Pick<CommunitySkillBenchmark, "steeredRate" | "undoRate" | "diffKeptRate">): string {
+  const parts = [`${pctStr(skill.steeredRate)} steered`]
+  const undo = finiteRate(skill.undoRate)
+  if (undo !== null) parts.push(`${pctStr(undo)} undo`)
+  const kept = finiteRate(skill.diffKeptRate)
+  if (kept !== null) parts.push(`${pctStr(kept)} diff-kept`)
+  return parts.join(", ")
 }
 
 function signedPp(delta: number): string {
@@ -347,8 +360,9 @@ function computeSkillUpgrades(
         slugify(community.slug) === local.slug
       if (sameRepoAndSlug) continue
 
+      const communityUndo = finiteRate(community.undoRate)
       const steeredBetter = localSteeredRate !== null && community.steeredRate < localSteeredRate - 0.01
-      const undoBetter = localUndoRate !== null && community.undoRate < localUndoRate - 0.01
+      const undoBetter = localUndoRate !== null && communityUndo !== null && communityUndo < localUndoRate - 0.01
       const hasLocalQuality = localSteeredRate !== null || localUndoRate !== null
 
       if (hasLocalQuality && !steeredBetter && !undoBetter) continue
@@ -362,11 +376,11 @@ function computeSkillUpgrades(
       if (steeredBetter && localSteeredRate !== null) {
         reasons.push(`${pctStr(community.steeredRate)} steered vs your ${pctStr(localSteeredRate)}`)
       }
-      if (undoBetter && localUndoRate !== null) {
-        reasons.push(`${pctStr(community.undoRate)} undo vs your ${pctStr(localUndoRate)}`)
+      if (undoBetter && localUndoRate !== null && communityUndo !== null) {
+        reasons.push(`${pctStr(communityUndo)} undo vs your ${pctStr(localUndoRate)}`)
       }
       if (reasons.length === 0) {
-        reasons.push(`${pctStr(community.steeredRate)} steered, ${pctStr(community.undoRate)} undo across ${community.invocations} uses`)
+        reasons.push(`${formatSkillTelemetrySummary(community)} across ${community.invocations} uses`)
       }
 
       suggestions.push({
@@ -384,10 +398,11 @@ function computeSkillUpgrades(
     }
   }
 
+  const frictionScore = (s: CommunitySkillBenchmark) => s.steeredRate + (finiteRate(s.undoRate) ?? 0)
   return suggestions
     .sort(
       (a, b) =>
-        a.communitySkill.steeredRate + a.communitySkill.undoRate - (b.communitySkill.steeredRate + b.communitySkill.undoRate) ||
+        frictionScore(a.communitySkill) - frictionScore(b.communitySkill) ||
         b.similarityScore - a.similarityScore,
     )
     .slice(0, 6)
@@ -443,7 +458,7 @@ export function compareStatsToBenchmarks(
     "Undo rate",
     "lower_is_better",
     localUndo,
-    benchmarks.percentiles.undoRate,
+    benchmarks.percentiles.undoRate ?? null,
     true,
   )
   const turnsPerWeek = buildLocalDelta(
@@ -484,7 +499,7 @@ export interface BuildBenchmarkImproveOptions {
 
 /**
  * Converts community benchmark comparison findings into concrete `ImproveProposal` items
- * to augment `mi-share improve --compare`.
+ * to augment `skills improve --compare`.
  */
 export function buildBenchmarkImproveProposals(
   comparison: BenchmarkComparison,
@@ -530,7 +545,7 @@ export function buildBenchmarkImproveProposals(
       summary: `${upgrade.reason} Run \`${diffCmd}\` to inspect surgical improvements to adopt.`,
       evidence: [
         `Similarity ${Math.round(upgrade.similarityScore * 100)}% (shared: ${sharedTopics || cs.slug})`,
-        `Community telemetry: ${cs.invocations} uses by ${cs.uniqueUsers} builders · ${pctStr(cs.steeredRate)} steered · ${pctStr(cs.undoRate)} undo`,
+        `Community telemetry: ${cs.invocations} uses by ${cs.uniqueUsers} builders · ${formatSkillTelemetrySummary(cs).replaceAll(", ", " · ")}`,
         `Diff command: ${diffCmd}`,
         `Install via: ${installHint}`,
       ],
@@ -648,7 +663,7 @@ export function formatBenchmarkComparison(comparison: BenchmarkComparison, forma
   out.push(md ? `## Community benchmarks (${sampleNote})` : `COMMUNITY BENCHMARKS (${sampleNote})`)
 
   if (comparison.sample.rollups === 0) {
-    out.push("No community rollups available in this window yet. Share yours with `mi-share share --anonymous`.")
+    out.push("No community rollups available in this window yet. Share yours with `skills share --anonymous`.")
     return `${out.join("\n")}\n`
   }
 
@@ -683,8 +698,8 @@ export function formatBenchmarkComparison(comparison: BenchmarkComparison, forma
     out.push("", md ? "### Skill upgrade hints" : "SKILL UPGRADE HINTS")
     for (const u of comparison.skillUpgrades) {
       const bullet = md ? "-" : "  •"
-      const install = u.communitySkill.githubRepo ? ` — install: \`mi-share skills install ${u.communitySkill.githubRepo}\`` : ""
-      const line = `${u.localSlug} -> ${u.communitySkill.slug}${u.communitySkill.githubRepo ? ` (${u.communitySkill.githubRepo})` : ""}: ${pctStr(u.communitySkill.steeredRate)} steered, ${pctStr(u.communitySkill.undoRate)} undo (${u.communitySkill.invocations} uses, ${Math.round(u.similarityScore * 100)}% overlap)${install}`
+      const install = u.communitySkill.githubRepo ? ` — install: \`skills skills install ${u.communitySkill.githubRepo}\`` : ""
+      const line = `${u.localSlug} -> ${u.communitySkill.slug}${u.communitySkill.githubRepo ? ` (${u.communitySkill.githubRepo})` : ""}: ${formatSkillTelemetrySummary(u.communitySkill)} (${u.communitySkill.invocations} uses, ${Math.round(u.similarityScore * 100)}% overlap)${install}`
       out.push(`${bullet} ${md ? line : line.replaceAll("`", "")}`)
     }
   }

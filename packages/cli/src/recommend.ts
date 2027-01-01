@@ -9,7 +9,7 @@ import {
   type LocalSkillInventory,
   type RecommendFormat,
   type Stats,
-} from "@mi-share/core"
+} from "@skills/core"
 import { loadLocalInputs } from "./audit"
 import { loadConfig, resolveServerUrl } from "./config"
 import { supportsColor } from "./logo"

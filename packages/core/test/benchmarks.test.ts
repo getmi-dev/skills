@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import type { CommunityBenchmarksResponse } from "@mi-share/shared"
+import type { CommunityBenchmarksResponse } from "@skills/shared"
 import {
   applyImproveProposal,
   buildBenchmarkImproveProposals,
@@ -18,7 +18,7 @@ import {
 
 const tempDirs: string[] = []
 function makeTempDir(): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "mi-share-bench-"))
+  const dir = mkdtempSync(path.join(os.tmpdir(), "skills-bench-"))
   tempDirs.push(dir)
   return dir
 }
@@ -230,7 +230,7 @@ describe("core community benchmark comparison", () => {
     expect(textOut).toContain("Cache hit rate")
     expect(textOut).toContain("P25")
     expect(textOut).toContain("my-pytest-guide -> python-pytest")
-    expect(textOut).toContain("mi-share skills install mi-community/agent-skills")
+    expect(textOut).toContain("skills skills install mi-community/agent-skills")
 
     const mdOut = formatBenchmarkComparison(comparison, "md")
     expect(mdOut).toContain("## Community benchmarks")
@@ -265,5 +265,36 @@ describe("core community benchmark comparison", () => {
     const inventory = discoverLocalSkills({ homeDir: home })
     const comparison = compareStatsToBenchmarks(makeSampleStats(home), makeSampleBenchmarks(), inventory)
     expect(comparison.skillUpgrades).toHaveLength(0)
+  })
+
+  test("handles upgraded API responses that omit undoRate without emitting NaN", () => {
+    const home = makeTempDir()
+    const skillsDir = path.join(home, ".agents", "skills")
+    mkdirSync(path.join(skillsDir, "my-pytest-guide"), { recursive: true })
+    writeFileSync(
+      path.join(skillsDir, "my-pytest-guide", "SKILL.md"),
+      "---\nname: my-pytest-guide\ndescription: Python pytest fixtures, parametrize, and pytest-mock testing guide\ntags: [python, pytest, fixtures]\n---\nUse pytest fixtures and pytest-mock for unit tests.",
+    )
+
+    const sample = makeSampleBenchmarks()
+    const { undoRate: _omitDist, ...percentilesWithoutUndo } = sample.percentiles
+    const upgradedBenchmarks: CommunityBenchmarksResponse = {
+      ...sample,
+      percentiles: percentilesWithoutUndo,
+      lowFrictionSkills: sample.lowFrictionSkills.map(({ undoRate: _omitUndo, ...rest }) => rest),
+    }
+
+    const inventory = discoverLocalSkills({ homeDir: home })
+    const comparison = compareStatsToBenchmarks(makeSampleStats(home), upgradedBenchmarks, inventory)
+    expect(comparison.undo).toBeNull()
+    expect(comparison.skillUpgrades).toHaveLength(1)
+
+    const textOut = formatBenchmarkComparison(comparison, "text")
+    expect(textOut).not.toContain("NaN")
+    expect(textOut).toContain("4% steered, 93% diff-kept")
+
+    const proposals = buildBenchmarkImproveProposals(comparison, "project")
+    expect(proposals[0]!.evidence.join("\n")).not.toContain("NaN")
+    expect(proposals[0]!.summary).not.toContain("NaN")
   })
 })

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { scanIngestPayload, type CommunityBenchmarksResponse, type PeerRecommendation } from "@mi-share/shared"
+import { scanIngestPayload, type CommunityBenchmarksResponse, type PeerRecommendation } from "@skills/shared"
 import {
   analyzeImprove,
   applyImproveProposal,
@@ -22,7 +22,7 @@ import {
 
 const tempDirs: string[] = []
 function makeTempDir(): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "mi-share-core-"))
+  const dir = mkdtempSync(path.join(os.tmpdir(), "skills-core-"))
   tempDirs.push(dir)
   return dir
 }

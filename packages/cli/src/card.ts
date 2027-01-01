@@ -1,7 +1,7 @@
 // CLI command: `skills card [handle]` — prints ready-to-paste GitHub README Markdown snippets
 // for the developer stack card (stack/compact/strip/badge), monthly recap card, and linked skill outcome badges.
 import { parseArgs } from "node:util"
-import { discoverLocalSkills, type LocalSkillRecord } from "@mi-share/core"
+import { discoverLocalSkills, type LocalSkillRecord } from "@skills/core"
 import { loadAuth, loadConfig, resolveServerUrl } from "./config"
 
 export const CARD_HELP = `skills card [handle] [options]

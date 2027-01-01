@@ -20,8 +20,8 @@ import {
   type AuditFormat,
   type LocalSkillInventory,
   type Stats,
-} from "@mi-share/core"
-import { formatTokens } from "@mi-share/shared"
+} from "@skills/core"
+import { formatTokens } from "@skills/shared"
 import { loadConfig, resolveServerUrl } from "./config"
 import { supportsColor } from "./logo"
 import {

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { generateDeviceKeyPair } from "@mi-share/core"
+import { generateDeviceKeyPair } from "@skills/core"
 import { runWhoami } from "../src/auth"
 import {
   configDir,

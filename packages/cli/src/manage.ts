@@ -1,6 +1,6 @@
 // Server-parity management commands: `skills claim`, `skills orgs`, and `skills config`.
 import { parseArgs } from "node:util"
-import { isValidMachineLabel, type CatalogItem, type ClaimableItemSummary } from "@mi-share/shared"
+import { isValidMachineLabel, type CatalogItem, type ClaimableItemSummary } from "@skills/shared"
 import {
   configDir,
   DEFAULT_SERVER_URL,

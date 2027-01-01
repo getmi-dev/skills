@@ -1,17 +1,16 @@
 {
-  "name": "@mi-share/cli",
+  "name": "@skills/cli",
   "version": "0.3.0",
   "type": "module",
   "bin": {
     "skills": "./src/main.ts",
-    "mi-skills": "./src/main.ts",
-    "mi-share": "./src/main.ts"
+    "mi-skills": "./src/main.ts"
   },
   "exports": {
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@mi-share/core": "workspace:*",
-    "@mi-share/shared": "workspace:*"
+    "@skills/core": "workspace:*",
+    "@skills/shared": "workspace:*"
   }
 }

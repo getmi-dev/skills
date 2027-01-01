@@ -13,7 +13,7 @@ import {
   slugify,
   type CatalogItemKind,
   type SimilarityMatch,
-} from "@mi-share/shared"
+} from "@skills/shared"
 
 export type LocalArtifactOrigin = "project" | "shared" | "harness"
 

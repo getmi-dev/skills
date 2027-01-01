@@ -1,5 +1,5 @@
-// Opt-in background auto-sync (`mi-share auto on|off|status|run`).
-import { escapeXml } from "@mi-share/shared"
+// Opt-in background auto-sync (`skills auto on|off|status|run`).
+import { escapeXml } from "@skills/shared"
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
@@ -20,8 +20,8 @@ import {
   type LocalSkillInventory,
   type SetupAuditReport,
   type Stats,
-} from "@mi-share/core"
-import { scanIngestPayload, validateStatsInvariants, type BackfillBatchUploadPayload } from "@mi-share/shared"
+} from "@skills/core"
+import { scanIngestPayload, validateStatsInvariants, type BackfillBatchUploadPayload } from "@skills/shared"
 import pkg from "../package.json"
 import {
   configDir,
@@ -57,7 +57,7 @@ export const LAUNCHD_PLIST_NAME = `${LAUNCHD_LABEL}.plist`
 export const CRON_MARKER_START = "# mi-share-auto-sync"
 export const CRON_MARKER_END = "# /mi-share-auto-sync"
 
-export const AUTO_HELP = `mi-share auto <subcommand> [options]
+export const AUTO_HELP = `skills auto <subcommand> [options]
 
 Opt-in background auto-sync for sanitized Skills rollups, periodic update checks, and notifications.
 Disabled by default. Never installs background jobs without your explicit opt-in.
@@ -72,7 +72,7 @@ Options:
       --daily            Run daily (default)
       --weekly           Run weekly
       --anonymous        Sync anonymously (default)
-      --attributed       Sync attributed to your /u/<handle> profile (requires \`mi-share login\`)
+      --attributed       Sync attributed to your /u/<handle> profile (requires \`skills login\`)
       --backend <name>   Force scheduler backend (systemd | launchd | cron)
       --hygiene          Enable/run non-mutating setup hygiene nudges (opt-in, max once per 7d)
       --no-hygiene       Disable setup hygiene nudges (for \`on\`)
@@ -171,7 +171,7 @@ export function launchdPlistPath(homeDir = os.homedir()): string {
 
 function splitCommandArgs(execPath: string): string[] {
   const trimmed = execPath.trim()
-  if (!trimmed) return ["mi-share"]
+  if (!trimmed) return ["skills"]
   // Preserve absolute paths that contain spaces (e.g., `/Applications/My App/skills`)
   if (trimmed.startsWith("/") && !/\s--?[a-z]/i.test(trimmed) && !/\s(?:run|src\/)/.test(trimmed)) {
     return [trimmed]
@@ -180,7 +180,7 @@ function splitCommandArgs(execPath: string): string[] {
 }
 
 export function generateSystemdService(options: { readonly execPath: string }): string {
-  const execStart = `${options.execPath.trim() || "mi-share"} auto run`
+  const execStart = `${options.execPath.trim() || "skills"} auto run`
   return `[Unit]
 Description=Skills background auto-sync
 After=network-online.target
@@ -259,7 +259,7 @@ export function generateCronBlock(options: {
   readonly interval: AutoSyncInterval
 }): string {
   const schedule = options.interval === "weekly" ? "15 9 * * 1" : "15 9 * * *"
-  const cmd = `${options.execPath.trim() || "mi-share"} auto run`
+  const cmd = `${options.execPath.trim() || "skills"} auto run`
   return `${CRON_MARKER_START}
 ${schedule} ${cmd} >/dev/null 2>&1
 ${CRON_MARKER_END}`
@@ -298,13 +298,23 @@ export function resolveDefaultBackend(platform: NodeJS.Platform): AutoSyncBacken
   return "cron"
 }
 
-export function resolveMiShareExecPath(whichFn: UpdateWhichFn = defaultWhich): string {
-  const bin = whichFn("skills") ?? whichFn("mi-skills") ?? whichFn("mi-share")
-  if (bin) return bin
+export function resolveSkillsExecPath(
+  whichFn: UpdateWhichFn = defaultWhich,
+  execFn: UpdateExecFn = defaultExec,
+): string {
+  // Prefer `mi-skills` when present so we never collide with another `skills` binary on PATH.
+  const miSkillsBin = whichFn("mi-skills")
+  if (miSkillsBin) return miSkillsBin
+  const skillsBin = whichFn("skills")
+  if (skillsBin) {
+    const probe = execFn(skillsBin, ["auto", "--help"])
+    if (probe.ok) return skillsBin
+    return "mi-skills"
+  }
   return "skills"
 }
 
-// ── Quiet Background Cycle (`mi-share auto run`) ─────────────────────────────
+// ── Quiet Background Cycle (`skills auto run`) ─────────────────────────────
 
 export function buildHygieneNudgeMessage(report: SetupAuditReport): string | null {
   const s = report.summary
@@ -784,8 +794,8 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
     values = parsed.values
     positionals = parsed.positionals
   } catch (error) {
-    stderr(`mi-share auto: ${error instanceof Error ? error.message : String(error)}\n`)
-    stderr("Run `mi-share auto --help` for usage.\n")
+    stderr(`skills auto: ${error instanceof Error ? error.message : String(error)}\n`)
+    stderr("Run `skills auto --help` for usage.\n")
     return 2
   }
 
@@ -797,28 +807,28 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
   const sub = positionals[0]!
 
   if (values.daily && values.weekly) {
-    stderr("mi-share auto: choose either --daily or --weekly, not both.\n")
+    stderr("skills auto: choose either --daily or --weekly, not both.\n")
     return 2
   }
   if (values.anonymous && values.attributed) {
-    stderr("mi-share auto: choose either --anonymous or --attributed, not both.\n")
+    stderr("skills auto: choose either --anonymous or --attributed, not both.\n")
     return 2
   }
   if (values.hygiene && values["no-hygiene"]) {
-    stderr("mi-share auto: choose either --hygiene or --no-hygiene, not both.\n")
+    stderr("skills auto: choose either --hygiene or --no-hygiene, not both.\n")
     return 2
   }
 
   let requestedBackend: AutoSyncBackend | undefined
   if (values.backend !== undefined) {
     if (values.backend !== "systemd" && values.backend !== "launchd" && values.backend !== "cron") {
-      stderr(`mi-share auto: unknown --backend "${values.backend}" (use systemd, launchd, or cron).\n`)
+      stderr(`skills auto: unknown --backend "${values.backend}" (use systemd, launchd, or cron).\n`)
       return 2
     }
     requestedBackend = values.backend
   }
 
-  // ── `mi-share auto on` ────────────────────────────────────────────────────
+  // ── `skills auto on` ────────────────────────────────────────────────────
   if (sub === "on") {
     const cfg = loadConfig(homeDir)
     const prev = cfg.autoSync ?? defaultAutoSyncConfig()
@@ -830,12 +840,12 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
         ? { hygieneNudges: false }
         : {}
     const backend: AutoSyncBackend = requestedBackend ?? resolveDefaultBackend(platform)
-    const execPath = options.execPath ?? resolveMiShareExecPath(which)
+    const execPath = options.execPath ?? resolveSkillsExecPath(which, exec)
 
     if (mode === "attributed") {
       const token = resolveAuthToken(homeDir)
       if (!token && !values["dry-run"]) {
-        stderr("mi-share auto on: --attributed requires login (`skills login`) or pass --anonymous.\n")
+        stderr("skills auto on: --attributed requires login (`skills login`) or pass --anonymous.\n")
         return 1
       }
     }
@@ -916,7 +926,7 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
       fs.writeFileSync(plistPath, plistXml, "utf8")
       const loaded = exec("launchctl", ["load", "-w", plistPath])
       if (!loaded.ok) {
-        stderr(`mi-share auto on: launchctl load failed (${loaded.stderr.trim() || `exit ${loaded.code}`}).\n`)
+        stderr(`skills auto on: launchctl load failed (${loaded.stderr.trim() || `exit ${loaded.code}`}).\n`)
         return 1
       }
 
@@ -967,7 +977,7 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
     return 0
   }
 
-  // ── `mi-share auto off` ───────────────────────────────────────────────────
+  // ── `skills auto off` ───────────────────────────────────────────────────
   if (sub === "off") {
     const cfg = loadConfig(homeDir)
     const prev = cfg.autoSync ?? defaultAutoSyncConfig()
@@ -1024,7 +1034,7 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
     return 0
   }
 
-  // ── `mi-share auto status` ────────────────────────────────────────────────
+  // ── `skills auto status` ────────────────────────────────────────────────
   if (sub === "status") {
     const cfg = loadConfig(homeDir)
     const autoCfg = cfg.autoSync ?? defaultAutoSyncConfig()
@@ -1066,7 +1076,7 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
     const yellow = (t: string) => paint("33", t)
     const red = (t: string) => paint("31", t)
 
-    stdout(`${bold("mi-share auto status")}\n`)
+    stdout(`${bold("skills auto status")}\n`)
     stdout(`  ${dim("Auto-sync:")}     ${autoCfg.enabled ? green("enabled") : dim("disabled (opt-in; run `skills auto on`)")}\n`)
     stdout(`  ${dim("Schedule:")}      ${autoCfg.interval} ${dim(`(${autoCfg.mode})`)}\n`)
     stdout(`  ${dim("Backend:")}       ${backend}${installedFiles.length > 0 ? dim(` (${installedFiles.length} unit file(s) installed)`) : ""}\n`)
@@ -1081,7 +1091,7 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
     return 0
   }
 
-  // ── `mi-share auto run` ───────────────────────────────────────────────────
+  // ── `skills auto run` ───────────────────────────────────────────────────
   if (sub === "run") {
     const cycle = await runAutoCycle({
       homeDir,
@@ -1107,6 +1117,6 @@ export async function runAuto(argv: string[], options: AutoSyncOptions = {}): Pr
     return cycle.sync.ok ? 0 : 1
   }
 
-  stderr(`mi-share auto: unknown subcommand "${sub}". Run \`mi-share auto --help\`.\n`)
+  stderr(`skills auto: unknown subcommand "${sub}". Run \`skills auto --help\`.\n`)
   return 2
 }

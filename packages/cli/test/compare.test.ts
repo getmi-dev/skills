@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import type { CommunityBenchmarksResponse } from "@mi-share/shared"
+import type { CommunityBenchmarksResponse } from "@skills/shared"
 import { runImprove } from "../src/improve"
 import { fetchCommunityBenchmarks, runStats } from "../src/stats"
 
@@ -31,7 +31,7 @@ const SAMPLE_BENCHMARKS: CommunityBenchmarksResponse = {
   lowFrictionSkills: [],
 }
 
-describe("mi-share CLI --compare integration", () => {
+describe("skills CLI --compare integration", () => {
   test("fetchCommunityBenchmarks handles reachable servers and offline errors gracefully", async () => {
     const ok = await fetchCommunityBenchmarks(
       "https://skills.getmi.dev/",
@@ -54,7 +54,7 @@ describe("mi-share CLI --compare integration", () => {
   })
 
   test("runStats and runImprove accept --compare and --server and degrade gracefully when server is unreachable", async () => {
-    const tmp = mkdtempSync(path.join(os.tmpdir(), "mi-share-cli-cmp-"))
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "skills-cli-cmp-"))
     const origWrite = process.stdout.write.bind(process.stdout)
     let captured = ""
     process.stdout.write = ((chunk: string | Uint8Array) => {

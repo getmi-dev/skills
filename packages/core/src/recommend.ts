@@ -9,7 +9,7 @@ import {
   type RecommendationReasonKind,
   type RecommendationsRequest,
   type RecommendationsResponse,
-} from "@mi-share/shared"
+} from "@skills/shared"
 import type { LocalSkillInventory } from "./skills"
 import { weeksFromPeriod, type Stats } from "./stats"
 

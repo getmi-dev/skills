@@ -27,8 +27,8 @@ import {
   type ImproveReport,
   type ImproveScope,
   type SetupAuditReport,
-} from "@mi-share/core"
-import type { PeerRecommendation } from "@mi-share/shared"
+} from "@skills/core"
+import type { PeerRecommendation } from "@skills/shared"
 import { loadConfig, resolveServerUrl } from "./config"
 import { supportsColor } from "./logo"
 import {
@@ -77,8 +77,8 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
     values = parsed.values
     positionals = parsed.positionals
   } catch (error) {
-    console.error(`mi-share improve: ${error instanceof Error ? error.message : String(error)}`)
-    console.error("Run `mi-share improve --help` for usage.")
+    console.error(`skills improve: ${error instanceof Error ? error.message : String(error)}`)
+    console.error("Run `skills improve --help` for usage.")
     return 2
   }
 
@@ -92,7 +92,7 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
   try {
     since = parsePeriod(values.period, nowMs)
   } catch (error) {
-    console.error(`mi-share improve: ${error instanceof Error ? error.message : String(error)}`)
+    console.error(`skills improve: ${error instanceof Error ? error.message : String(error)}`)
     return 2
   }
 
@@ -268,7 +268,7 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
       })
       return res.exitCode
     } catch (error) {
-      console.error(`mi-share improve: ${error instanceof Error ? error.message : String(error)}`)
+      console.error(`skills improve: ${error instanceof Error ? error.message : String(error)}`)
       return 1
     }
   }
@@ -281,7 +281,7 @@ export async function runImprove(argv: string[], cwd = process.cwd(), options: C
     if (values.apply !== "all" && selected.length === 0) {
       const available = report.proposals.map((p) => p.id).join(", ")
       console.error(
-        `mi-share improve: unknown proposal id "${values.apply}"${available ? ` (available: ${available})` : " (no proposals available)"}`,
+        `skills improve: unknown proposal id "${values.apply}"${available ? ` (available: ${available})` : " (no proposals available)"}`,
       )
       return 2
     }
