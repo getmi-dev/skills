@@ -13,7 +13,7 @@ import {
   type PublicStatsUploadPayload,
 } from "../src/index"
 
-describe("@mi-share/shared", () => {
+describe("@skills/shared", () => {
   test("scanIngestPayload accepts clean aggregate payload including numeric time.prompts", () => {
     const res = scanIngestPayload({
       schemaVersion: 1,

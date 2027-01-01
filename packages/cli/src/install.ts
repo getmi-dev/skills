@@ -25,7 +25,7 @@ import {
   type CatalogItem,
   type CatalogItemKind,
   type SecurityStatus,
-} from "@mi-share/shared"
+} from "@skills/shared"
 import { createTtyPromptAdapter, type InstallPromptAdapter } from "./prompt"
 import { createProgressTracker, formatCount, shortServerLabel } from "./progress"
 

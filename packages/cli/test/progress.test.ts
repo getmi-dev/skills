@@ -7,7 +7,7 @@ import {
   collectAllHarnesses,
   type BackfillProgressEvent,
   type CollectProgressEvent,
-} from "@mi-share/core"
+} from "@skills/core"
 import {
   createCollectProgressUpdater,
   createProgressTracker,

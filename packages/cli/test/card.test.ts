@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { formatCardSnippets, runCard } from "../src/card"
 
-describe("mi-share card CLI command", () => {
+describe("skills card CLI command", () => {
   test("formatCardSnippets outputs ready-to-paste profile, recap, and deduplicated skill badge Markdown", () => {
     const out = formatCardSnippets({
       handle: "@sem-dev",

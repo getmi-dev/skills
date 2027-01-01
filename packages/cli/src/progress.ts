@@ -1,7 +1,7 @@
 // Zero-dependency compact step-checklist progress renderer for the Skills CLI.
 // Writes exclusively to stderr on interactive TTYs (silent on --json, --quiet, and non-TTY pipes)
 // and advances frames during both async waits and synchronous I/O callbacks.
-import type { CollectProgressEvent, CollectorDataset, LocalSkillInventory } from "@mi-share/core"
+import type { CollectProgressEvent, CollectorDataset, LocalSkillInventory } from "@skills/core"
 import { resolveLogoColorDepth, type LogoColorDepth } from "./logo"
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const

@@ -1,4 +1,4 @@
-// Builds and validates strictly sanitized public stats upload payloads (`--upload-preview` / `mi-share share`).
+// Builds and validates strictly sanitized public stats upload payloads (`--upload-preview` / `skills share`).
 // Guarantees zero prompts, zero source code, zero file paths, zero repo names, and zero secrets/PII.
 import { existsSync } from "node:fs"
 import { createHmac, randomBytes } from "node:crypto"
@@ -17,7 +17,7 @@ import {
   type SkillUsageSignal,
   type UploadPrivacyOptions,
   type UsageBucket,
-} from "@mi-share/shared"
+} from "@skills/shared"
 import type { CollectorDataset } from "./model"
 import type { LocalSkillInventory } from "./skills"
 import { computeStats, type Stats, type StatsGitRunner } from "./stats"

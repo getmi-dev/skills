@@ -1,5 +1,5 @@
 // Ed25519 device signing & hash-chained weekly rollup attestation (Web Crypto API only).
-// Re-exports the Worker-safe implementation from @mi-share/shared so CLI, core, and web server share one implementation.
+// Re-exports the Worker-safe implementation from @skills/shared so CLI, core, and web server share one implementation.
 export {
   base64UrlToBytes,
   buildAttestationSigningMessage,
@@ -12,4 +12,4 @@ export {
   verifyRollupAttestation,
   type DeviceKeyPair,
   type VerifyAttestationResult,
-} from "@mi-share/shared"
+} from "@skills/shared"

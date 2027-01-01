@@ -4,6 +4,9 @@ on:
   push:
     tags:
       - "v*"
+  release:
+    types:
+      - published
   workflow_dispatch:
 
 permissions:
@@ -12,6 +15,7 @@ permissions:
 jobs:
   verify:
     name: Verify versions and checks
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -126,3 +130,28 @@ jobs:
             --title "${GITHUB_REF_NAME}" \
             release-assets/skills-*.tar.gz \
             release-assets/SHA256SUMS.txt
+
+  notify-web:
+    name: Update Skills API CLI version
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    steps:
+      - name: Push published CLI version to Skills API
+        env:
+          SKILLS_SERVER: ${{ vars.SKILLS_SERVER || 'https://skills.getmi.dev' }}
+          RELEASE_WEBHOOK_SECRET: ${{ secrets.RELEASE_WEBHOOK_SECRET }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          RELEASE_URL: ${{ github.event.release.html_url }}
+        run: |
+          if [ -z "$RELEASE_WEBHOOK_SECRET" ]; then
+            echo "RELEASE_WEBHOOK_SECRET secret is not set; skipping Skills API version update."
+            exit 0
+          fi
+          VERSION="${TAG_NAME#v}"
+          PAYLOAD="$(printf '{"cliVersion":"%s","releaseUrl":"%s"}' "$VERSION" "$RELEASE_URL")"
+          curl -fsS -X POST "${SKILLS_SERVER%/}/api/v1/meta/version" \
+            -H "authorization: Bearer ${RELEASE_WEBHOOK_SECRET}" \
+            -H "content-type: application/json" \
+            -H "accept: application/json" \
+            -d "$PAYLOAD"
+          echo ""

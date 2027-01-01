@@ -10,23 +10,22 @@
       },
     },
     "packages/cli": {
-      "name": "@mi-share/cli",
+      "name": "@skills/cli",
       "version": "0.3.0",
       "bin": {
         "skills": "./src/main.ts",
         "mi-skills": "./src/main.ts",
-        "mi-share": "./src/main.ts",
       },
       "dependencies": {
-        "@mi-share/core": "workspace:*",
-        "@mi-share/shared": "workspace:*",
+        "@skills/core": "workspace:*",
+        "@skills/shared": "workspace:*",
       },
     },
     "packages/core": {
-      "name": "@mi-share/core",
+      "name": "@skills/core",
       "version": "0.3.0",
       "dependencies": {
-        "@mi-share/shared": "workspace:*",
+        "@skills/shared": "workspace:*",
         "ini": "^7.0.0",
       },
       "devDependencies": {
@@ -42,7 +41,7 @@
       },
     },
     "packages/shared": {
-      "name": "@mi-share/shared",
+      "name": "@skills/shared",
       "version": "0.3.0",
       "dependencies": {
         "canonicalize": "^5.1.0",
@@ -58,11 +57,11 @@
   "packages": {
     "@getmi/skills": ["@getmi/skills@workspace:packages/npm"],
 
-    "@mi-share/cli": ["@mi-share/cli@workspace:packages/cli"],
+    "@skills/cli": ["@skills/cli@workspace:packages/cli"],
 
-    "@mi-share/core": ["@mi-share/core@workspace:packages/core"],
+    "@skills/core": ["@skills/core@workspace:packages/core"],
 
-    "@mi-share/shared": ["@mi-share/shared@workspace:packages/shared"],
+    "@skills/shared": ["@skills/shared@workspace:packages/shared"],
 
     "@types/bun": ["@types/bun@1.5.0", "", { "dependencies": { "bun-types": "1.5.0" } }, "sha512-0M9ZFP/obsQnRCvch2JAtu4i4NOCs3Joij6C/vIeAnAql2Af90NZbgrFIOY/5KCZPQ0ModYyEfF6iCD95zsawQ=="],
 

@@ -1,6 +1,6 @@
 import path from "node:path"
 import { parseArgs } from "node:util"
-import type { CommunityBenchmarksResponse } from "@mi-share/shared"
+import type { CommunityBenchmarksResponse } from "@skills/shared"
 import {
   ALL_COLLECTOR_SOURCES,
   buildUploadPayload,
@@ -18,7 +18,7 @@ import {
   type BenchmarkFormat,
   type StatsFormat,
   type StatsTab,
-} from "@mi-share/core"
+} from "@skills/core"
 import pkg from "../package.json"
 import { loadConfig, resolveServerUrl } from "./config"
 import { collectOfflineNotices, formatTerminalNotices } from "./notify"
@@ -36,7 +36,7 @@ type Format = (typeof FORMATS)[number]
 const SECTIONS = ["all", "overview", "tools", "agents", "quality"] as const
 type Section = (typeof SECTIONS)[number]
 
-export const STATS_HELP = `mi-share stats [options]
+export const STATS_HELP = `skills stats [options]
 
 Cross-harness agentic analytics from your local logs (Claude Code, Codex, OpenCode,
 Antigravity, Pi, Cursor, Copilot). Sends nothing unless you share.
@@ -112,8 +112,8 @@ export async function runStats(argv: string[], cwd = process.cwd(), options: Cli
     values = parsed.values
     positionals = parsed.positionals
   } catch (error) {
-    console.error(`mi-share stats: ${error instanceof Error ? error.message : String(error)}`)
-    console.error("Run `mi-share stats --help` for usage.")
+    console.error(`skills stats: ${error instanceof Error ? error.message : String(error)}`)
+    console.error("Run `skills stats --help` for usage.")
     return 2
   }
 
@@ -126,7 +126,7 @@ export async function runStats(argv: string[], cwd = process.cwd(), options: Cli
   try {
     since = parsePeriod(values.period)
   } catch (error) {
-    console.error(`mi-share stats: ${error instanceof Error ? error.message : String(error)}`)
+    console.error(`skills stats: ${error instanceof Error ? error.message : String(error)}`)
     return 2
   }
 
@@ -239,12 +239,12 @@ export async function runStats(argv: string[], cwd = process.cwd(), options: Cli
   if (comparison) {
     process.stdout.write(`\n${formatBenchmarkComparison(comparison, values.format as BenchmarkFormat)}`)
   } else if (benchmarkError) {
-    process.stderr.write(`\nmi-share stats --compare: ${benchmarkError}\n`)
+    process.stderr.write(`\nskills stats --compare: ${benchmarkError}\n`)
   }
 
   if (values.format === "text" && stats.turns > 0) {
-    const compareHint = values.compare ? "" : "  ·  Compare: mi-share stats --compare"
-    console.log(`\nPreview public upload: mi-share stats --upload-preview${compareHint}  ·  Markdown: mi-share stats --format md`)
+    const compareHint = values.compare ? "" : "  ·  Compare: skills stats --compare"
+    console.log(`\nPreview public upload: skills stats --upload-preview${compareHint}  ·  Markdown: skills stats --format md`)
   }
 
   if (values.format === "text") {

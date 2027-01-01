@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { parseArgs } from "node:util"
-import { discoverLocalSkills, type LocalSkillRecord } from "@mi-share/core"
+import { discoverLocalSkills, type LocalSkillRecord } from "@skills/core"
 import {
   computeLineDiff,
   scanSkillSecurity,
@@ -10,7 +10,7 @@ import {
   type DiffLine,
   type SimilarCatalogItem,
   type SkillSecurityScanResult,
-} from "@mi-share/shared"
+} from "@skills/shared"
 import { loadConfig, resolveAuthToken, resolveServerUrl } from "./config"
 import { runInstallCommand } from "./install"
 import { createProgressTracker, formatCount, shortServerLabel, summarizeInventory } from "./progress"
@@ -197,9 +197,15 @@ function normalizeRepoArg(input: string): string {
 function formatCatalogRow(item: CatalogItem): string {
   const repo = item.githubRepo ?? "community"
   const harnessCol = (item.preferredHarness ?? "-").padEnd(11)
+  const secondMetric =
+    typeof item.diffKeptRate === "number" && Number.isFinite(item.diffKeptRate)
+      ? `${Math.round(item.diffKeptRate * 100)}% kept`
+      : typeof item.undoRate === "number" && Number.isFinite(item.undoRate)
+        ? `${Math.round(item.undoRate * 100)}% undo`
+        : "-"
   const metricCol =
     item.invocations > 0
-      ? `${String(item.invocations).padStart(5)} runs  ${`${Math.round(item.steeredRate * 100)}% steer`.padEnd(10)} ${`${Math.round(item.undoRate * 100)}% undo`.padEnd(9)}`
+      ? `${String(item.invocations).padStart(5)} runs  ${`${Math.round(item.steeredRate * 100)}% steer`.padEnd(10)} ${secondMetric.padEnd(9)}`
       : `${String(item.stars).padStart(5)} ★     ${`Q${Math.round(item.qualityScore)}`.padEnd(10)} ${"-".padEnd(9)}`
   const secFlag = item.securityStatus === "warn" ? " [warn]" : item.securityStatus === "quarantine" ? " [quarantine]" : ""
   const desc = item.description ? `\n    ${item.description.replace(/\s+/g, " ").slice(0, 108)}` : ""
@@ -1081,9 +1087,17 @@ async function runCatalogCommand(
       if (item.githubUrl) console.log(`  GitHub:    ${item.githubUrl}`)
       if (item.authorHandle) console.log(`  Author:    @${item.authorHandle} (${item.claimStatus})`)
       console.log(`  Quality:   Q${Math.round(item.qualityScore)} · Security: ${item.securityStatus.toUpperCase()} · ★ ${item.stars}`)
-      console.log(
-        `  Telemetry: ${item.invocations} runs (${item.uniqueUsers} devs, ${item.telemetryConfidence}) · ${Math.round(item.steeredRate * 100)}% steer · ${Math.round(item.undoRate * 100)}% undo${item.diffKeptRate !== null ? ` · ${Math.round(item.diffKeptRate * 100)}% diff-kept` : ""}`,
-      )
+      const telemetryParts = [
+        `${item.invocations} runs (${item.uniqueUsers} devs, ${item.telemetryConfidence})`,
+        `${Math.round(item.steeredRate * 100)}% steer`,
+        ...(typeof item.undoRate === "number" && Number.isFinite(item.undoRate)
+          ? [`${Math.round(item.undoRate * 100)}% undo`]
+          : []),
+        ...(typeof item.diffKeptRate === "number" && Number.isFinite(item.diffKeptRate)
+          ? [`${Math.round(item.diffKeptRate * 100)}% diff-kept`]
+          : []),
+      ]
+      console.log(`  Telemetry: ${telemetryParts.join(" · ")}`)
       if (item.preferredHarness) console.log(`  Harness:   ${item.preferredHarness}`)
       if (item.tags.length > 0) console.log(`  Tags:      ${item.tags.join(", ")}`)
       if (item.description) console.log(`  Desc:      ${item.description}`)

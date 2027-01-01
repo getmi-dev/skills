@@ -1,8 +1,8 @@
-// Configurable terminal, OSC 9, and desktop notifications (`mi-share notify`).
+// Configurable terminal, OSC 9, and desktop notifications (`skills notify`).
 import { spawnSync } from "node:child_process"
 import { parseArgs } from "node:util"
-import { discoverLocalSkills, parsePeriod, readStats, type LocalSkillInventory, type Stats } from "@mi-share/core"
-import type { AuthorTelemetryResponse, CatalogItem } from "@mi-share/shared"
+import { discoverLocalSkills, parsePeriod, readStats, type LocalSkillInventory, type Stats } from "@skills/core"
+import type { AuthorTelemetryResponse, CatalogItem } from "@skills/shared"
 import {
   defaultNotificationsConfig,
   loadAuth,
@@ -11,7 +11,7 @@ import {
   NOTIFICATION_EVENT_KEYS,
   resolveServerUrl,
   saveConfig,
-  type MiShareConfig,
+  type SkillsConfig,
   type NotificationChannel,
   type NotificationEventKey,
   type NotificationEventsConfig,
@@ -28,7 +28,7 @@ import {
 export const DEFAULT_NOTIFICATION_COOLDOWN_MS = 24 * 60 * 60 * 1000
 export const HYGIENE_NUDGE_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000
 
-export const NOTIFY_HELP = `mi-share notify <subcommand> [options]
+export const NOTIFY_HELP = `skills notify <subcommand> [options]
 
 Opt-in terminal, OSC 9, and desktop notifications for Skills events. Disabled by default.
 
@@ -128,7 +128,7 @@ export function sendDesktopNotification(
   const cleanBody = sanitizeOsc9Text(notice.message)
 
   if (platform === "linux") {
-    const res = exec("notify-send", ["--app-name=mi-share", cleanTitle, cleanBody])
+    const res = exec("notify-send", ["--app-name=skills", cleanTitle, cleanBody])
     return res.ok
       ? { channel: "desktop", ok: true }
       : { channel: "desktop", ok: false, error: res.stderr.trim() || `notify-send exited ${res.code}` }
@@ -213,11 +213,11 @@ export function isStreakAtRisk(stats: Stats): boolean {
 }
 
 /**
- * Pure, zero-network offline notice collector used by `mi-share stats` banner hook.
+ * Pure, zero-network offline notice collector used by `skills stats` banner hook.
  * Returns only cached/local notices when `notifications.enabled` is true.
  */
 export function collectOfflineNotices(
-  cfg: MiShareConfig,
+  cfg: SkillsConfig,
   stats: Stats,
   options: { readonly currentVersion?: string } = {},
 ): ReadonlyArray<NotificationItem> {
@@ -235,7 +235,7 @@ export function collectOfflineNotices(
     notices.push({
       event: "updateAvailable",
       title: "Skills CLI Update",
-      message: `CLI update available: v${currentVersion} -> v${cfg.autoUpdate.latestVersion} (run \`mi-share update --apply\`).`,
+      message: `CLI update available: v${currentVersion} -> v${cfg.autoUpdate.latestVersion} (run \`skills update --apply\`).`,
     })
   }
 
@@ -312,7 +312,7 @@ export async function evaluatePendingNotices(options: {
     candidates.push({
       event: "weeklyRecap",
       title: "Skills Weekly Recap",
-      message: `Weekly recap ready: ${stats.turns} turns across ${stats.activity.activeDays} active day(s) — run \`mi-share stats --period 7d\`.`,
+      message: `Weekly recap ready: ${stats.turns} turns across ${stats.activity.activeDays} active day(s) — run \`skills stats --period 7d\`.`,
     })
   }
 
@@ -361,7 +361,7 @@ export async function evaluatePendingNotices(options: {
           candidates.push({
             event: "upstreamDrift",
             title: "Skills Drift",
-            message: `Upstream drift on ${driftedSlugs.length} linked skill(s): ${preview}${suffix} — run \`mi-share skills inspect ${driftedSlugs[0]}\`.`,
+            message: `Upstream drift on ${driftedSlugs.length} linked skill(s): ${preview}${suffix} — run \`skills skills inspect ${driftedSlugs[0]}\`.`,
           })
         }
       }
@@ -402,7 +402,7 @@ export async function evaluatePendingNotices(options: {
       candidates.push({
         event: "updateAvailable",
         title: "Skills CLI Update",
-        message: `CLI update available: v${currentVersion} -> v${latestVersion} — run \`mi-share update --apply\`.`,
+        message: `CLI update available: v${currentVersion} -> v${latestVersion} — run \`skills update --apply\`.`,
       })
     }
   }
@@ -506,7 +506,7 @@ export type ShellDialect = "bash" | "zsh" | "fish"
 export function generateShellHook(shell: ShellDialect): string {
   if (shell === "bash") {
     return `# Skills non-blocking notification hook (add to ~/.bashrc)
-_mi_share_notify_hook() {
+_skills_notify_hook() {
   local stamp="\${XDG_CACHE_HOME:-\$HOME/.cache}/mi-skills-notify.stamp"
   local now
   now=$(date +%s 2>/dev/null || echo 0)
@@ -515,18 +515,20 @@ _mi_share_notify_hook() {
   if (( now - prev >= 3600 )); then
     mkdir -p "\$(dirname "$stamp")" 2>/dev/null
     printf '%s' "$now" > "$stamp" 2>/dev/null
-    if command -v mi-share >/dev/null 2>&1; then
-      (mi-share notify check >/dev/null 2>&1 &)
+    if command -v mi-skills >/dev/null 2>&1; then
+      (mi-skills notify check >/dev/null 2>&1 &)
+    elif command -v skills >/dev/null 2>&1; then
+      (skills notify check >/dev/null 2>&1 &)
     fi
   fi
 }
-PROMPT_COMMAND="_mi_share_notify_hook\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}"
+PROMPT_COMMAND="_skills_notify_hook\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}"
 `
   }
 
   if (shell === "zsh") {
     return `# Skills non-blocking notification hook (add to ~/.zshrc)
-_mi_share_notify_hook() {
+_skills_notify_hook() {
   local stamp="\${XDG_CACHE_HOME:-\$HOME/.cache}/mi-skills-notify.stamp"
   local now=\${EPOCHSECONDS:-\$(date +%s)}
   local prev=0
@@ -534,18 +536,20 @@ _mi_share_notify_hook() {
   if (( now - prev >= 3600 )); then
     mkdir -p "\${stamp:h}" 2>/dev/null
     print -n -- "$now" > "$stamp" 2>/dev/null
-    if (( $+commands[mi-share] )); then
-      (mi-share notify check >/dev/null 2>&1 &)
+    if (( $+commands[mi-skills] )); then
+      (mi-skills notify check >/dev/null 2>&1 &)
+    elif (( $+commands[skills] )); then
+      (skills notify check >/dev/null 2>&1 &)
     fi
   fi
 }
 autoload -Uz add-zsh-hook
-add-zsh-hook precmd _mi_share_notify_hook
+add-zsh-hook precmd _skills_notify_hook
 `
   }
 
   return `# Skills non-blocking notification hook (add to ~/.config/fish/config.fish)
-function _mi_share_notify_hook --on-event fish_prompt
+function _skills_notify_hook --on-event fish_prompt
   set -l cache_dir (set -q XDG_CACHE_HOME; and echo $XDG_CACHE_HOME; or echo $HOME/.cache)
   set -l stamp "$cache_dir/mi-skills-notify.stamp"
   set -l now (date +%s)
@@ -556,8 +560,11 @@ function _mi_share_notify_hook --on-event fish_prompt
   if test (math "$now - $prev") -ge 3600
     mkdir -p "$cache_dir" 2>/dev/null
     printf '%s' "$now" > "$stamp" 2>/dev/null
-    if type -q mi-share
-      mi-share notify check >/dev/null 2>&1 &
+    if type -q mi-skills
+      mi-skills notify check >/dev/null 2>&1 &
+      disown 2>/dev/null
+    else if type -q skills
+      skills notify check >/dev/null 2>&1 &
       disown 2>/dev/null
     end
   end
@@ -606,8 +613,8 @@ export async function runNotify(argv: string[], options: NotifyOptions = {}): Pr
     values = parsed.values
     positionals = parsed.positionals
   } catch (error) {
-    stderr(`mi-share notify: ${error instanceof Error ? error.message : String(error)}\n`)
-    stderr("Run `mi-share notify --help` for usage.\n")
+    stderr(`skills notify: ${error instanceof Error ? error.message : String(error)}\n`)
+    stderr("Run `skills notify --help` for usage.\n")
     return 2
   }
 
@@ -640,8 +647,8 @@ export async function runNotify(argv: string[], options: NotifyOptions = {}): Pr
       return 0
     }
     const enabledEvents = NOTIFICATION_EVENT_KEYS.filter((k) => prev.events[k])
-    stdout("mi-share notify status\n")
-    stdout(`  Enabled:  ${prev.enabled ? "yes" : "no (opt-in; run \`mi-share notify on\`)"}\n`)
+    stdout("skills notify status\n")
+    stdout(`  Enabled:  ${prev.enabled ? "yes" : "no (opt-in; run \`skills notify on\`)"}\n`)
     stdout(`  Channels: ${prev.channels.join(", ")}\n`)
     stdout(`  Events:   ${enabledEvents.length > 0 ? enabledEvents.join(", ") : "none"}\n`)
     const notifiedKeys = Object.entries(prev.lastNotifiedAt ?? {})
@@ -656,7 +663,7 @@ export async function runNotify(argv: string[], options: NotifyOptions = {}): Pr
 
   if (sub === "config") {
     if (values.channels === undefined && values.events === undefined) {
-      stderr("mi-share notify config: specify --channels and/or --events. Run `mi-share notify --help`.\n")
+      stderr("skills notify config: specify --channels and/or --events. Run `skills notify --help`.\n")
       return 2
     }
 
@@ -667,13 +674,13 @@ export async function runNotify(argv: string[], options: NotifyOptions = {}): Pr
         .map((c) => c.trim())
         .filter(Boolean)
       if (requested.length === 0) {
-        stderr(`mi-share notify config: --channels must include at least one of ${NOTIFICATION_CHANNELS.join(", ")}.\n`)
+        stderr(`skills notify config: --channels must include at least one of ${NOTIFICATION_CHANNELS.join(", ")}.\n`)
         return 2
       }
       const parsedChannels: NotificationChannel[] = []
       for (const ch of requested) {
         if (!(NOTIFICATION_CHANNELS as ReadonlyArray<string>).includes(ch)) {
-          stderr(`mi-share notify config: unknown channel "${ch}" (use ${NOTIFICATION_CHANNELS.join(", ")}).\n`)
+          stderr(`skills notify config: unknown channel "${ch}" (use ${NOTIFICATION_CHANNELS.join(", ")}).\n`)
           return 2
         }
         if (!parsedChannels.includes(ch as NotificationChannel)) {
@@ -709,7 +716,7 @@ export async function runNotify(argv: string[], options: NotifyOptions = {}): Pr
           .filter(Boolean)
         for (const ev of requested) {
           if (!(NOTIFICATION_EVENT_KEYS as ReadonlyArray<string>).includes(ev)) {
-            stderr(`mi-share notify config: unknown event "${ev}" (use ${NOTIFICATION_EVENT_KEYS.join(", ")}).\n`)
+            stderr(`skills notify config: unknown event "${ev}" (use ${NOTIFICATION_EVENT_KEYS.join(", ")}).\n`)
             return 2
           }
         }
@@ -733,7 +740,7 @@ export async function runNotify(argv: string[], options: NotifyOptions = {}): Pr
 
   if (sub === "check") {
     if (!prev.enabled && !values["dry-run"]) {
-      stdout("Notifications are disabled. Run `mi-share notify on` to enable, or pass `--dry-run` to preview.\n")
+      stdout("Notifications are disabled. Run `skills notify on` to enable, or pass `--dry-run` to preview.\n")
       return 0
     }
 
@@ -777,7 +784,7 @@ export async function runNotify(argv: string[], options: NotifyOptions = {}): Pr
     const notice: NotificationItem = {
       event: "test",
       title: "Skills",
-      message: "Test notification from mi-share CLI.",
+      message: "Test notification from skills CLI.",
     }
     if (values["dry-run"]) {
       stdout(`[dry-run] Would send test notification to channels: ${prev.channels.join(", ")}\n`)
@@ -794,7 +801,7 @@ export async function runNotify(argv: string[], options: NotifyOptions = {}): Pr
       stdout(`Sent test notification to ${prev.channels.join(", ")}.\n`)
     }
     for (const fail of failures) {
-      stderr(`mi-share notify test (${fail.channel}): ${fail.error ?? "failed"}\n`)
+      stderr(`skills notify test (${fail.channel}): ${fail.error ?? "failed"}\n`)
     }
     return failures.length === results.length && results.length > 0 ? 1 : 0
   }
@@ -802,13 +809,13 @@ export async function runNotify(argv: string[], options: NotifyOptions = {}): Pr
   if (sub === "shell-hook") {
     const shell = (values.shell ?? detectDefaultShell()).toLowerCase()
     if (shell !== "bash" && shell !== "zsh" && shell !== "fish") {
-      stderr(`mi-share notify shell-hook: unsupported shell "${shell}" (use bash, zsh, or fish).\n`)
+      stderr(`skills notify shell-hook: unsupported shell "${shell}" (use bash, zsh, or fish).\n`)
       return 2
     }
     stdout(generateShellHook(shell))
     return 0
   }
 
-  stderr(`mi-share notify: unknown subcommand "${sub}". Run \`mi-share notify --help\`.\n`)
+  stderr(`skills notify: unknown subcommand "${sub}". Run \`skills notify --help\`.\n`)
   return 2
 }

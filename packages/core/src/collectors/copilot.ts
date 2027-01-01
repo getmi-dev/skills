@@ -2,7 +2,7 @@
 // Parses `events.jsonl` when present, and falls back to `workspace.yaml` session metadata otherwise.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
-import { parseYaml } from "@mi-share/shared"
+import { parseYaml } from "@skills/shared"
 import {
   emptyTokens,
   extractEditedFilesFromTools,

@@ -8,14 +8,14 @@ import {
   parsePeriod,
   type LocalSkillInventory,
   type Stats,
-} from "@mi-share/core"
+} from "@skills/core"
 import {
   sanitizeCommandPrefix,
   scanIngestPayload,
   slugify,
   type CompareSnapshotRequest,
   type CompareSnapshotResponse,
-} from "@mi-share/shared"
+} from "@skills/shared"
 import pkg from "../package.json"
 import {
   configDir,

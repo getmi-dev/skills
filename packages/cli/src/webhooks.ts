@@ -1,4 +1,4 @@
-// Outbound HMAC-SHA256 Webhook management (`mi-share webhooks create|list|delete|test`).
+// Outbound HMAC-SHA256 Webhook management (`skills webhooks create|list|delete|test`).
 import { parseArgs } from "node:util"
 import {
   isWebhookSubscriptionEvent,
@@ -7,10 +7,10 @@ import {
   type WebhookDeliveryRecord,
   type WebhookSubscriptionEvent,
   type WebhookSummary,
-} from "@mi-share/shared"
+} from "@skills/shared"
 import { loadAuth, loadConfig, resolveServerUrl } from "./config"
 
-export const WEBHOOKS_HELP = `mi-share webhooks <subcommand> [options]
+export const WEBHOOKS_HELP = `skills webhooks <subcommand> [options]
 
 Manage outbound HMAC-SHA256 webhooks on Skills.
 
@@ -80,8 +80,8 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
     values = parsed.values as typeof values
     positionals = parsed.positionals
   } catch (error) {
-    console.error(`mi-share webhooks: ${error instanceof Error ? error.message : String(error)}`)
-    console.error("Run `mi-share webhooks --help` for usage.")
+    console.error(`skills webhooks: ${error instanceof Error ? error.message : String(error)}`)
+    console.error("Run `skills webhooks --help` for usage.")
     return 2
   }
 
@@ -91,19 +91,19 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
   }
 
   if (values.format !== "text" && values.format !== "json") {
-    console.error(`mi-share webhooks: unknown format "${values.format}" (use text or json).`)
+    console.error(`skills webhooks: unknown format "${values.format}" (use text or json).`)
     return 2
   }
 
   const sub = positionals[0]!
   const cfg = loadConfig(options.homeDir)
   const auth = loadAuth(options.homeDir)
-  const token = auth.accessToken ?? process.env.MI_SKILLS_API_KEY ?? process.env.MI_HUB_API_KEY
+  const token = auth.accessToken ?? process.env.SKILLS_API_KEY ?? process.env.MI_SKILLS_API_KEY ?? process.env.MI_HUB_API_KEY
   const server = resolveServerUrl(cfg, values.server)
   const fetchFn = options.fetchFn ?? fetch
 
   if (!token) {
-    console.error("mi-share webhooks: authentication required. Run `mi-share login` first (or set MI_SKILLS_API_KEY).")
+    console.error("skills webhooks: authentication required. Run `skills login` first (or set MI_SKILLS_API_KEY).")
     return 1
   }
 
@@ -115,12 +115,12 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
   if (sub === "create") {
     const url = values.url?.trim()
     if (!url) {
-      console.error("mi-share webhooks create: `--url <url>` is required.")
+      console.error("skills webhooks create: `--url <url>` is required.")
       return 2
     }
     const parsedEvents = parseEventList(values.events)
     if (!parsedEvents.ok) {
-      console.error(`mi-share webhooks create: ${parsedEvents.error}`)
+      console.error(`skills webhooks create: ${parsedEvents.error}`)
       return 2
     }
 
@@ -135,7 +135,7 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
       })
       const data = (await res.json()) as CreateWebhookResponse | { error?: string }
       if (!res.ok || !("ok" in data)) {
-        console.error(`mi-share webhooks create: ${"error" in data && data.error ? data.error : `HTTP ${res.status}`}`)
+        console.error(`skills webhooks create: ${"error" in data && data.error ? data.error : `HTTP ${res.status}`}`)
         return 1
       }
       if (values.format === "json") {
@@ -147,7 +147,7 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
       console.log(`HMAC Secret (save now — shown once): ${data.secret}`)
       return 0
     } catch (error) {
-      console.error(`mi-share webhooks create: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
+      console.error(`skills webhooks create: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
       return 1
     }
   }
@@ -157,7 +157,7 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
       const res = await fetchFn(`${server}/api/v1/webhooks`, { headers })
       const data = (await res.json()) as { webhooks?: WebhookSummary[]; error?: string }
       if (!res.ok || !Array.isArray(data.webhooks)) {
-        console.error(`mi-share webhooks list: ${data.error || `HTTP ${res.status}`}`)
+        console.error(`skills webhooks list: ${data.error || `HTTP ${res.status}`}`)
         return 1
       }
       if (values.format === "json") {
@@ -165,7 +165,7 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
         return 0
       }
       if (data.webhooks.length === 0) {
-        console.log("No webhooks registered. Create one with `mi-share webhooks create --url <https://...>`.")
+        console.log("No webhooks registered. Create one with `skills webhooks create --url <https://...>`.")
         return 0
       }
       console.log(`Registered webhooks (${data.webhooks.length}):\n`)
@@ -176,7 +176,7 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
       }
       return 0
     } catch (error) {
-      console.error(`mi-share webhooks list: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
+      console.error(`skills webhooks list: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
       return 1
     }
   }
@@ -184,7 +184,7 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
   if (sub === "delete") {
     const id = positionals[1]?.trim()
     if (!id) {
-      console.error("mi-share webhooks delete: provide a webhook ID (`mi-share webhooks delete <id>`).")
+      console.error("skills webhooks delete: provide a webhook ID (`skills webhooks delete <id>`).")
       return 2
     }
     try {
@@ -194,7 +194,7 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
       })
       const data = (await res.json()) as { ok?: boolean; id?: string; error?: string }
       if (!res.ok) {
-        console.error(`mi-share webhooks delete: ${data.error || `HTTP ${res.status}`}`)
+        console.error(`skills webhooks delete: ${data.error || `HTTP ${res.status}`}`)
         return 1
       }
       if (values.format === "json") {
@@ -204,7 +204,7 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
       console.log(`Deleted webhook ${data.id ?? id}.`)
       return 0
     } catch (error) {
-      console.error(`mi-share webhooks delete: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
+      console.error(`skills webhooks delete: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
       return 1
     }
   }
@@ -212,7 +212,7 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
   if (sub === "test") {
     const id = positionals[1]?.trim()
     if (!id) {
-      console.error("mi-share webhooks test: provide a webhook ID (`mi-share webhooks test <id>`).")
+      console.error("skills webhooks test: provide a webhook ID (`skills webhooks test <id>`).")
       return 2
     }
     try {
@@ -222,7 +222,7 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
       })
       const data = (await res.json()) as { ok?: boolean; delivery?: WebhookDeliveryRecord; error?: string }
       if (!res.ok || !data.delivery) {
-        console.error(`mi-share webhooks test: ${data.error || `HTTP ${res.status}`}`)
+        console.error(`skills webhooks test: ${data.error || `HTTP ${res.status}`}`)
         return 1
       }
       if (values.format === "json") {
@@ -238,11 +238,11 @@ export async function runWebhooks(argv: string[], options: WebhooksCliOptions = 
       )
       return 1
     } catch (error) {
-      console.error(`mi-share webhooks test: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
+      console.error(`skills webhooks test: could not reach ${server} (${error instanceof Error ? error.message : String(error)})`)
       return 1
     }
   }
 
-  console.error(`mi-share webhooks: unknown subcommand "${sub}". Run \`mi-share webhooks --help\`.`)
+  console.error(`skills webhooks: unknown subcommand "${sub}". Run \`skills webhooks --help\`.`)
   return 2
 }

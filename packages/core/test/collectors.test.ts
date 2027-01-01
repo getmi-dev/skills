@@ -8,7 +8,7 @@ import { collectAllHarnesses } from "../src/collectors/index"
 const tempDirs: string[] = []
 
 function makeTempHome(): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "mi-share-test-"))
+  const dir = mkdtempSync(path.join(os.tmpdir(), "skills-test-"))
   tempDirs.push(dir)
   return dir
 }

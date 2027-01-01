@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { buildUploadPayload, discoverLocalSkills, type Stats } from "@mi-share/core"
+import { buildUploadPayload, discoverLocalSkills, type Stats } from "@skills/core"
 import { runAgents, runCli, runRules, runSkills } from "../src/index"
 
 function createFixtureWorkspace() {
@@ -402,6 +402,77 @@ describe("skills CLI: first-class agents & rules discovery, attribution, and com
       expect(posted.body?.kind).toBe("skill")
       expect(posted.body?.content).toBe(skillBody)
     } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("search and remote inspect render cleanly without NaN when API omits undoRate", async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "mi-skills-no-undo-"))
+    const home = path.join(root, "home")
+    const project = path.join(root, "project")
+    mkdirSync(home, { recursive: true })
+    mkdirSync(project, { recursive: true })
+
+    const itemNoUndo = {
+      id: "cat_1",
+      slug: "pull-request",
+      name: "pull-request",
+      kind: "skill",
+      description: "PR helper",
+      content: "# PR helper\n",
+      githubRepo: "anomalyco/opencode",
+      githubPath: ".opencode/skills/pull-request/SKILL.md",
+      githubUrl: "https://github.com/anomalyco/opencode/blob/dev/.opencode/skills/pull-request/SKILL.md",
+      authorHandle: "anomalyco",
+      preferredHarness: null,
+      claimStatus: "unclaimed",
+      qualityScore: 63,
+      securityStatus: "clean",
+      telemetryConfidence: "verified",
+      invocations: 49,
+      uniqueUsers: 5,
+      steeredRate: 0.041,
+      diffKeptRate: 0.88,
+      stars: 1000,
+      tags: [],
+    }
+    const itemNullDiff = {
+      ...itemNoUndo,
+      id: "cat_2",
+      slug: "research",
+      name: "research",
+      diffKeptRate: null,
+    }
+
+    const mockFetch = (async (input: string | URL) => {
+      const url = String(input)
+      if (url.includes("/api/v1/catalog/pull-request")) {
+        return new Response(JSON.stringify({ item: itemNoUndo, similar: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      return new Response(
+        JSON.stringify({
+          items: [itemNoUndo, itemNullDiff],
+          counts: { total: 2, filtered: 2, repos: 1 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )
+    }) as unknown as typeof fetch
+
+    const logs: string[] = []
+    const origLog = console.log
+    console.log = (...args: unknown[]) => logs.push(args.map(String).join(" "))
+    try {
+      expect(await runSkills(["search", "--server", "https://skills.getmi.dev"], project, { homeDir: home, fetchFn: mockFetch })).toBe(0)
+      expect(await runSkills(["inspect", "pull-request", "--remote", "--server", "https://skills.getmi.dev"], project, { homeDir: home, fetchFn: mockFetch })).toBe(0)
+      const combined = logs.join("\n")
+      expect(combined).not.toContain("NaN")
+      expect(combined).toContain("88% kept")
+      expect(combined).toContain("4% steer · 88% diff-kept")
+    } finally {
+      console.log = origLog
       rmSync(root, { recursive: true, force: true })
     }
   })

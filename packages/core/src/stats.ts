@@ -1,4 +1,4 @@
-// Standalone, harness-agnostic analytics engine (`mi-share stats`).
+// Standalone, harness-agnostic analytics engine (`skills stats`).
 // Works purely from native harness logs (Claude Code, Codex, OpenCode, Antigravity, Pi, Cursor, Copilot)
 // and unlocks extra signals (undos, snapshots, permission waits, cross-harness switches) when `mi.db` is present.
 import { existsSync } from "node:fs"
@@ -10,7 +10,7 @@ import {
   normalizeCommand,
   sanitizeCommandPrefix,
   unwrapShellCommand,
-} from "@mi-share/shared"
+} from "@skills/shared"
 import { collectAllHarnesses } from "./collectors/index"
 import type {
   CollectOptions,
@@ -1354,7 +1354,7 @@ function createFormatter(format: StatsFormat): Formatter {
 
 function renderHeader(f: Formatter, stats: Stats): boolean {
   const period = stats.since === undefined ? "all time" : `last ${Math.round((stats.until - stats.since) / DAY)} days`
-  f.out.push(f.md ? `# mi-share stats: ${period}` : `mi-share stats: ${period}${stats.directory ? ` in ${stats.directory}` : ""}`)
+  f.out.push(f.md ? `# skills stats: ${period}` : `skills stats: ${period}${stats.directory ? ` in ${stats.directory}` : ""}`)
   if (f.md && stats.directory) f.out.push("", `Project: ${f.code(stats.directory)}`)
   const activeSources = stats.collectorSources.filter((s) => s.sessions > 0)
   if (activeSources.length > 0) {
